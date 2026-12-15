@@ -1,0 +1,30 @@
+# Backrest: web UI + scheduler for restic backups.
+# Deployed as a Docker Compose resource in Coolify.
+#
+# Host layout (created once, root-owned):
+#   /srv/backrest/{config,data,cache}  Backrest state (config.json, oplog, restic cache)
+#   /srv/backrest/ssh                  SSH config, key and known_hosts for the SFTP repository
+#   /srv/data                          service data to back up (mounted read-only)
+#   /data/coolify                      Coolify state incl. its local DB backups (read-only)
+#
+# The UI is bound to localhost only and published to the tailnet via `tailscale serve`.
+services:
+  backrest:
+    # -alpine variant: ships the ssh client restic needs for sftp repositories
+    image: ghcr.io/garethgeorge/backrest:v1.15.1-alpine
+    hostname: backrest # restic records this as the snapshot host, keep it stable
+    restart: unless-stopped
+    environment:
+      - BACKREST_DATA=/data
+      - BACKREST_CONFIG=/config/config.json
+      - XDG_CACHE_HOME=/cache
+      - TZ=Europe/Berlin
+    volumes:
+      - /srv/backrest/config:/config
+      - /srv/backrest/data:/data
+      - /srv/backrest/cache:/cache
+      - /srv/backrest/ssh:/root/.ssh:ro
+      - /srv/data:/sources/data:ro
+      - /data/coolify:/sources/coolify:ro
+    ports:
+      - "127.0.0.1:9898:9898"

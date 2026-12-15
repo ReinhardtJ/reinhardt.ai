@@ -1,0 +1,19 @@
+# Navidrome music server. Deployed as a Docker Compose resource in Coolify.
+# Domain is set in Coolify (Traefik): https://navidrome.reinhardt.ai:4533 (":4533" = container port).
+# Last.fm credentials are set as Coolify environment variables (LASTFM_APIKEY, LASTFM_SECRET).
+services:
+  navidrome:
+    image: deluan/navidrome:0.65.0
+    user: 1000:1000 # owns /srv/data/navidrome/data, can read the music folder
+    restart: unless-stopped
+    environment:
+      - TZ=Europe/Berlin
+      - ND_LASTFM_APIKEY=${LASTFM_APIKEY}
+      - ND_LASTFM_SECRET=${LASTFM_SECRET}
+      # consistent SQLite copies for the nightly restic backup (04:00)
+      - ND_BACKUP_PATH=/data/backup
+      - ND_BACKUP_SCHEDULE=30 3 * * *
+      - ND_BACKUP_COUNT=7
+    volumes:
+      - /srv/data/navidrome/data:/data
+      - /srv/data/navidrome/music:/music:ro
