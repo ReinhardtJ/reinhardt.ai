@@ -1,5 +1,6 @@
 # Backrest: web UI + scheduler for restic backups.
-# Deployed as a Docker Compose resource in Coolify.
+# Deployed from this repo by Coolify (Docker Compose build pack, base directory /selfhost/backrest).
+# config.example.json documents the Backrest configuration (secrets replaced by placeholders).
 #
 # Host layout (created once, root-owned):
 #   /srv/backrest/{config,data,cache}  Backrest state (config.json, oplog, restic cache)
@@ -28,3 +29,9 @@ services:
       - /data/coolify:/sources/coolify:ro
     ports:
       - "127.0.0.1:9898:9898"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9898/readyz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

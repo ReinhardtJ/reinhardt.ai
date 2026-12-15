@@ -1,0 +1,74 @@
+{
+  "version": 7,
+  "instance": "reinhardt-ai",
+  "repos": [
+    {
+      "id": "storagebox",
+      "uri": "sftp:storagebox:restic",
+      "password": "<RESTIC_PASSWORD, from password manager>",
+      "prunePolicy": {
+        "schedule": {
+          "cron": "0 5 * * 0",
+          "clock": "CLOCK_LOCAL"
+        },
+        "maxUnusedPercent": 10
+      },
+      "checkPolicy": {
+        "schedule": {
+          "cron": "0 6 * * 0",
+          "clock": "CLOCK_LOCAL"
+        },
+        "readDataSubsetPercent": 5
+      },
+      "hooks": [
+        {
+          "conditions": [
+            "CONDITION_ANY_ERROR"
+          ],
+          "actionTelegram": {
+            "botToken": "<TELEGRAM_BOT_TOKEN>",
+            "chatId": "<TELEGRAM_CHAT_ID>"
+          }
+        }
+      ]
+    }
+  ],
+  "plans": [
+    {
+      "id": "server",
+      "repo": "storagebox",
+      "paths": [
+        "/sources/coolify",
+        "/sources/data/immich/library",
+        "/sources/data/navidrome"
+      ],
+      "excludes": [
+        "/sources/data/immich/library/thumbs",
+        "/sources/data/immich/library/encoded-video"
+      ],
+      "schedule": {
+        "cron": "0 4 * * *",
+        "clock": "CLOCK_LOCAL"
+      },
+      "retention": {
+        "policyTimeBucketed": {
+          "daily": 7,
+          "weekly": 4,
+          "monthly": 12,
+          "yearly": 3
+        }
+      },
+      "hooks": [
+        {
+          "conditions": [
+            "CONDITION_ANY_ERROR"
+          ],
+          "actionTelegram": {
+            "botToken": "<TELEGRAM_BOT_TOKEN>",
+            "chatId": "<TELEGRAM_CHAT_ID>"
+          }
+        }
+      ]
+    }
+  ]
+}
