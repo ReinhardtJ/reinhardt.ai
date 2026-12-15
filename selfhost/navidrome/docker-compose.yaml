@@ -1,5 +1,5 @@
 # Navidrome music server. Deployed as a Docker Compose resource in Coolify.
-# Domain is set in Coolify (Traefik): https://navidrome.reinhardt.ai:4533 (":4533" = container port).
+# Routing is declared via Traefik labels below (leave the domain field in Coolify empty).
 # Last.fm credentials are set as Coolify environment variables (LASTFM_APIKEY, LASTFM_SECRET).
 services:
   navidrome:
@@ -17,3 +17,23 @@ services:
     volumes:
       - /srv/data/navidrome/data:/data
       - /srv/data/navidrome/music:/music:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4533/ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    labels:
+      - traefik.enable=true
+      - traefik.http.middlewares.navidrome-https-redirect.redirectscheme.scheme=https
+      - traefik.http.middlewares.navidrome-https-redirect.redirectscheme.permanent=true
+      - traefik.http.routers.navidrome-http.rule=Host(`navidrome.reinhardt.ai`)
+      - traefik.http.routers.navidrome-http.entrypoints=http
+      - traefik.http.routers.navidrome-http.middlewares=navidrome-https-redirect
+      - traefik.http.routers.navidrome-http.service=navidrome
+      - traefik.http.routers.navidrome.rule=Host(`navidrome.reinhardt.ai`)
+      - traefik.http.routers.navidrome.entrypoints=https
+      - traefik.http.routers.navidrome.tls=true
+      - traefik.http.routers.navidrome.tls.certresolver=letsencrypt
+      - traefik.http.routers.navidrome.service=navidrome
+      - traefik.http.services.navidrome.loadbalancer.server.port=4533
