@@ -1,5 +1,5 @@
 # Backrest: web UI + scheduler for restic backups.
-# Deployed from this repo by Coolify (Docker Compose build pack, base directory /selfhost/backrest).
+# Deployed from this repo by Coolify (Docker Compose build pack, base directory /backrest).
 # config.example.json documents the Backrest configuration (secrets replaced by placeholders).
 #
 # Host layout (created once, root-owned):

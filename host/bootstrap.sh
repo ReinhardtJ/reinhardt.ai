@@ -1,6 +1,6 @@
 #!/bin/bash
-# Host setup for the selfhost server (Ubuntu 24.04, Docker, Tailscale, Coolify).
-# Idempotent: safe to re-run. Run as root:  sudo STORAGEBOX_USER=uXXXXXX bash selfhost/host/bootstrap.sh
+# Host setup for the server (Ubuntu 24.04, Docker, Tailscale, Coolify).
+# Idempotent: safe to re-run. Run as root:  sudo STORAGEBOX_USER=uXXXXXX bash host/bootstrap.sh
 #
 # Prerequisites (manual, see ../README.md):
 #   - Docker installed, Tailscale installed and logged in (`tailscale up`), key expiry disabled

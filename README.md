@@ -1,27 +1,56 @@
 # reinhardt.ai
 
-Infrastructure for [reinhardt.ai](https://reinhardt.ai) and self-hosted services.
+Infrastructure for [reinhardt.ai](https://reinhardt.ai) and self-hosted services on a single VPS
+(Ubuntu 24.04, arm64), managed with [Coolify](https://coolify.io).
+Everything except secrets is declared in this repo; Coolify only points at it.
 
 ## Services
 
-### VPS (OVH)
-- **obsidian-proxy** - Personal website with Obsidian content
-- **no-bullshit-timer** - Simple interval timer ([NoBullshitTimer](https://github.com/ReinhardtJ/NoBullshitTimer))
-- **agent-zero-server** - General Purpose AI agent (deprecated)
-- **nginx-proxy** + **acme-companion** - Reverse proxy with automatic SSL
+| Service | Directory | Public URL | Notes |
+|---|---|---|---|
+| Website (Obsidian Publish) | `obsidian-proxy/` | https://reinhardt.ai | nginx in front of Obsidian Publish, config baked into the image |
+| Immich | `immich/` | https://immich.reinhardt.ai | photo library, pinned release, see compose header for upgrades |
+| Navidrome | `navidrome/` | https://navidrome.reinhardt.ai | music server |
+| Backrest | `backrest/` | tailnet only (`:9898`) | restic backups of `/srv/data` and `/data/coolify` to an SFTP Storage Box |
 
-### Selfhost (Netcup)
-- **immich** - Photo management and backup
-- **affine** - Knowledge base and collaborative notes
-- **stirlingpdf** - PDF manipulation tools
-- **khoj** - AI assistant (multiple instances for different use cases)
-- **portainer** - Docker container management UI
-- **agent-zero-rr** - General Purpose AI agent (updated instance)
-- **reverse-proxy** - Nginx reverse proxy with automatic SSL
+Management UIs (Coolify dashboard, Backrest) are never public: they listen on `127.0.0.1` and are published
+into the tailnet with `tailscale serve`.
 
-## Structure
+`archive/` holds retired stacks (AFFiNE, Khoj) for reference. They are not deployed.
 
-- `vps/` - Services hosted on OVH
-- `selfhost/` - Services hosted on Netcup
+## How it fits together
 
-**Note:** The split between VPS and selfhost reflects an ongoing migration from OVH to Netcup.
+- **Routing and TLS:** Coolify's Traefik proxy. Domains are declared as Traefik labels in each compose file;
+  the domain field in Coolify stays empty. Certificates come from Let's Encrypt (`certresolver=letsencrypt`).
+- **Data:** bind mounts under `/srv/data/<service>`, outside of this repo.
+- **Config files:** baked into images via a `Dockerfile` (Coolify does not copy repo files for relative bind mounts).
+- **Health:** every service has a healthcheck, Coolify shows healthy/unhealthy and notifies via Telegram.
+- **Backups:** Backrest runs restic nightly at 04:00 (prune/check weekly). Immich and Navidrome write consistent
+  database dumps before that (Immich: daily DB dump into `library/backups`, Navidrome: 03:30),
+  Coolify backs up its own database at 03:00.
+- **Host setup:** `host/bootstrap.sh` (SSH hardening, port lockdown, `tailscale serve`, directory layout).
+- **Proxy config:** `coolify/proxy.docker-compose.yml` is a reference copy of Coolify's Traefik config
+  (adds a 1 h read timeout so large Immich uploads do not fail with 502).
+
+## Rebuild from scratch
+
+1. Install Docker and Tailscale, `tailscale up`, disable key expiry for the host in the Tailscale admin console.
+2. `sudo STORAGEBOX_USER=<user> bash host/bootstrap.sh`
+3. Install Coolify with the official `install.sh` (the port override from step 2 is picked up automatically).
+   Afterwards: create the admin account, enable auto-update, Telegram notifications, daily instance backup (local).
+4. Coolify → Servers → localhost → Proxy: paste `coolify/proxy.docker-compose.yml`, restart the proxy.
+5. Put the Storage Box SSH key at `/srv/backrest/ssh/storagebox_ed25519`.
+6. Deploy Backrest (step 7), recreate its repository as in `backrest/config.example.json`,
+   restore `/srv/data` and `/data/coolify/backups` from the latest snapshot.
+7. For each service create a Coolify resource: *Git repository* (public, this repo, branch `master`),
+   build pack *Docker Compose*, *Build settings → Base directory* `/<service>`, no domain. Set the secrets below, deploy.
+
+## Secrets (stored in the password manager, set in Coolify / Backrest UI)
+
+| Where | Name |
+|---|---|
+| Coolify: immich | `DB_PASSWORD` (letters and digits only) |
+| Coolify: navidrome | `LASTFM_APIKEY`, `LASTFM_SECRET` |
+| Coolify | admin login, `/data/coolify/source/.env` (contains `APP_KEY`) |
+| Backrest | UI login, restic repository password, Telegram bot token |
+| Host | Storage Box SSH key |
