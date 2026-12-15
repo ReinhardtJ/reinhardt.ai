@@ -1,5 +1,5 @@
 # reinhardt.ai: nginx in front of Obsidian Publish. Deployed from this repo by Coolify (Docker Compose build pack).
-# Domain is set in Coolify (Traefik): https://reinhardt.ai:80 (":80" = container port).
+# Routing is declared via Traefik labels below (leave the domain field in Coolify empty).
 services:
   obsidian-proxy:
     # config is baked into the image: Coolify does not copy repo files for relative bind mounts
@@ -11,3 +11,17 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+    labels:
+      - traefik.enable=true
+      - traefik.http.middlewares.reinhardt-ai-https-redirect.redirectscheme.scheme=https
+      - traefik.http.middlewares.reinhardt-ai-https-redirect.redirectscheme.permanent=true
+      - traefik.http.routers.reinhardt-ai-http.rule=Host(`reinhardt.ai`)
+      - traefik.http.routers.reinhardt-ai-http.entrypoints=http
+      - traefik.http.routers.reinhardt-ai-http.middlewares=reinhardt-ai-https-redirect
+      - traefik.http.routers.reinhardt-ai-http.service=reinhardt-ai
+      - traefik.http.routers.reinhardt-ai.rule=Host(`reinhardt.ai`)
+      - traefik.http.routers.reinhardt-ai.entrypoints=https
+      - traefik.http.routers.reinhardt-ai.tls=true
+      - traefik.http.routers.reinhardt-ai.tls.certresolver=letsencrypt
+      - traefik.http.routers.reinhardt-ai.service=reinhardt-ai
+      - traefik.http.services.reinhardt-ai.loadbalancer.server.port=80
