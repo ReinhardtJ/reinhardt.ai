@@ -2,10 +2,9 @@
 # Domain is set in Coolify (Traefik): https://reinhardt.ai:80 (":80" = container port).
 services:
   obsidian-proxy:
-    image: nginx:1.31-alpine
+    # config is baked into the image: Coolify does not copy repo files for relative bind mounts
+    build: .
     restart: unless-stopped
-    volumes:
-      - ./obsidian.conf:/etc/nginx/conf.d/default.conf:ro
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
       interval: 30s
