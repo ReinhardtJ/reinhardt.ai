@@ -116,4 +116,107 @@ CREATE TABLE IF NOT EXISTS separate_tracks (
     CHECK (a < b)
 );
 
-PRAGMA user_version = 3;
+-- Distinct from the mutable display fields refreshed by the scanner.
+CREATE TABLE IF NOT EXISTS track_metadata (
+    track_id INTEGER PRIMARY KEY REFERENCES tracks(id),
+    kind TEXT NOT NULL DEFAULT 'unknown' CHECK(kind IN
+      ('song','radio_show','podcast','album_mix','dj_mix','live_set','other','unknown')),
+    series TEXT,
+    reason TEXT NOT NULL,
+    canonical_title TEXT,
+    artist_credit TEXT,
+    version TEXT,
+    release_date TEXT,
+    genre TEXT,
+    subgenre TEXT,
+    duration_seconds REAL,
+    locked INTEGER NOT NULL DEFAULT 0 CHECK(locked IN (0,1))
+);
+
+-- File identifiers are evidence, not automatically verified recording identities.
+CREATE TABLE IF NOT EXISTS track_identifiers (
+    track_id INTEGER NOT NULL REFERENCES tracks(id),
+    scheme TEXT NOT NULL,
+    value TEXT NOT NULL,
+    source TEXT NOT NULL,
+    PRIMARY KEY (track_id, scheme, value, source)
+);
+CREATE INDEX IF NOT EXISTS identifiers_value ON track_identifiers(scheme,value);
+
+CREATE TABLE IF NOT EXISTS albums (
+    id INTEGER PRIMARY KEY,
+    group_mbid TEXT UNIQUE,
+    title TEXT NOT NULL,
+    artist TEXT NOT NULL,
+    kind TEXT,
+    first_release_date TEXT,
+    cover_url TEXT,
+    notes TEXT
+);
+CREATE TABLE IF NOT EXISTS releases (
+    id INTEGER PRIMARY KEY,
+    album_id INTEGER NOT NULL REFERENCES albums(id),
+    release_mbid TEXT UNIQUE,
+    title TEXT NOT NULL,
+    release_date TEXT,
+    country TEXT,
+    label TEXT,
+    barcode TEXT,
+    catalog_number TEXT,
+    format TEXT,
+    total_tracks INTEGER CHECK(total_tracks>0)
+);
+CREATE INDEX IF NOT EXISTS edition_album ON releases(album_id);
+CREATE TABLE IF NOT EXISTS release_tracks (
+    release_id INTEGER NOT NULL REFERENCES releases(id),
+    track_id INTEGER NOT NULL REFERENCES tracks(id),
+    disc INTEGER NOT NULL,
+    position INTEGER NOT NULL,
+    number TEXT,
+    source TEXT NOT NULL,
+    confidence TEXT NOT NULL,
+    verified INTEGER NOT NULL DEFAULT 0 CHECK(verified IN (0,1)),
+    PRIMARY KEY(release_id,disc,position,track_id)
+);
+CREATE INDEX IF NOT EXISTS edition_track ON release_tracks(track_id);
+
+-- Append-only history, with a stable import key for repeat runs.
+CREATE TABLE IF NOT EXISTS research (
+    id INTEGER PRIMARY KEY,
+    track_id INTEGER NOT NULL REFERENCES tracks(id),
+    batch TEXT NOT NULL,
+    cohort TEXT NOT NULL,
+    source TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK(outcome IN ('matched','review','unknown','error','rejected')),
+    recording_mbid TEXT,
+    candidates TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    checked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    manual INTEGER NOT NULL DEFAULT 0 CHECK(manual IN (0,1)),
+    import_key TEXT NOT NULL UNIQUE
+);
+CREATE INDEX IF NOT EXISTS research_track ON research(track_id,manual,id);
+
+-- A link applies to exactly one track or one particular edition.
+CREATE TABLE IF NOT EXISTS resource_links (
+    id INTEGER PRIMARY KEY,
+    track_id INTEGER REFERENCES tracks(id),
+    release_id INTEGER REFERENCES releases(id),
+    provider TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('purchase','free','stream','name_your_price')),
+    url TEXT,
+    status TEXT NOT NULL CHECK(status IN ('available','unavailable','uncertain','error','unchecked')),
+    country TEXT,
+    source TEXT NOT NULL,
+    checked_at TEXT NOT NULL,
+    CHECK((track_id IS NULL) != (release_id IS NULL)),
+    CHECK(status!='available' OR url IS NOT NULL)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS resource_identity ON resource_links(
+    ifnull(track_id,-1),ifnull(release_id,-1),provider,kind,ifnull(country,''),ifnull(url,'')
+);
+CREATE VIEW IF NOT EXISTS album_hints AS
+    SELECT id AS track_id, album, 'index' AS source FROM tracks WHERE length(trim(album))>0
+    UNION ALL SELECT track_id,album,platform FROM external_tracks WHERE length(trim(album))>0
+    UNION ALL SELECT track_id,album,sha256 FROM files WHERE length(trim(album))>0;
+PRAGMA user_version = 4;

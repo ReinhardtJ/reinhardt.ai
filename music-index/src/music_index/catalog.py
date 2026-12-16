@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from datetime import date
 from pathlib import PurePosixPath
 
+from .enrichment import move_research
 from .metadata import CHECKED, CORE
 from .text import core_title, folded
 
@@ -198,6 +199,7 @@ def merge(db, keep, drop):
     if (min(keep, drop), max(keep, drop)) in separated(db):
         raise ValueError(f"Tracks {keep} and {drop} are marked as separate")
     notes = "\n".join(n for n in (rows[keep]["notes"], rows[drop]["notes"]) if n) or None
+    move_research(db, keep, drop)
     for table in ("files", "external_tracks"):
         db.execute(f"UPDATE {table} SET track_id=? WHERE track_id=?", (keep, drop))
     db.execute("UPDATE tracks SET notes=? WHERE id=?", (notes, keep))

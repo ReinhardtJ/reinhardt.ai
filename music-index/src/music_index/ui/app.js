@@ -95,7 +95,7 @@ let tracks = [],
 const search = $("#search"),
   dialog = $("dialog"),
   details = $("#details");
-const names = { uebersicht: "Übersicht", bibliothek: "Bibliothek", pruefliste: "Prüfliste" };
+const names = { alben: "Alben", uebersicht: "Übersicht", bibliothek: "Bibliothek", pruefliste: "Prüfliste" };
 const sum = (key) => local.reduce((n, t) => n + (t[key] || 0), 0);
 const present = (t) => t.present;
 const imageURL = (t) => "/api/covers/" + t.sha256;
@@ -283,7 +283,15 @@ function route() {
   }
   document.title = names[page] + " · Musikindex";
   $("#home").hidden = page !== "uebersicht";
-  $("#browser").hidden = !$("#home").hidden;
+  $("#discography").hidden = page !== "alben";
+  $("#browser").hidden = page === "uebersicht" || page === "alben";
+  if (page === "alben") {
+    $("#album-type").value = filters.type || "";
+    $("#album-availability").value = filters.source || "";
+    renderAlbums();
+    window.scrollTo(0, 0);
+    return;
+  }
   if (page !== "uebersicht") {
     $("#page-title").textContent = names[page];
     $("#review-help").hidden = page !== "pruefliste";
@@ -299,6 +307,11 @@ function filterControls() {
   const playlists = Object.fromEntries(tracks.flatMap(t =>
     (t.playlists || []).map(p => [p.id, p.platform + " · " + p.name])));
   const options = [
+    ...(Object.keys(research).length ? [["research", "Recherche", {
+      all: "Alle recherchierten Titel", matched: "Zugeordnet", review: "Zu prüfen", unknown: "Offen"
+    }]] : []),
+    ...(Object.keys(hints).length ? [["hints", "Albumangaben", { many: "Mehrere Albumangaben" }]] : []),
+    ...(Object.keys(kinds).length ? [["kind", "Alle Inhalte", kindNames]] : []),
     ...(Object.keys(playlists).length ? [["playlist", "Alle Playlists", playlists]] : []),
     [
       "tag",
@@ -379,6 +392,10 @@ function renderList() {
     .filter(p => String(p.id) === filters.playlist)
     .map(p => ({ ...t, playlistPosition: p.position }))) : tracks;
   const rows = source.filter((t) => {
+    if (filters.hints && !hints[t.id]) return false;
+    if (filters.kind && kinds[t.id] !== filters.kind) return false;
+    if (filters.research && (!research[t.id] ||
+        (filters.research !== "all" && research[t.id].outcome !== filters.research))) return false;
     if (page === "pruefliste" && !t.review) return false;
     if (filters.tag && (!t.present || !missing[filters.tag][1](t))) return false;
     if (filters.original && (!t.present || t.original !== filters.original)) return false;
@@ -392,7 +409,7 @@ function renderList() {
     )
       return false;
     return (
-      !q || fold([t.artist, t.title, t.album, t.album_artist, t.path, t.recording_mbid].join(" ")).includes(q)
+      !q || fold([t.artist, t.title, t.album, t.album_artist, t.path, t.recording_mbid, research[t.id]?.canonical_title, research[t.id]?.artist_credit].join(" ")).includes(q)
     );
   });
   const col = { duration: "duration_seconds", bitrate: "bitrate_bps", size: "size_bytes" }[filters.sort];
@@ -417,7 +434,8 @@ search.oninput = () => {
   } else {
     filters.q = search.value;
     history.replaceState(null, "", hashFor(page, filters));
-    renderList();
+    if (page === "alben") renderAlbums();
+    else renderList();
     window.scrollTo(0, 0);
   }
 };
@@ -481,6 +499,7 @@ async function openTrack(t) {
       ),
     ),
   );
+  showResearch(t);
   if (t.error) details.append(text("p", t.error, "warn"));
   if (t.placeholders.length)
     details.append(text("p", "Platzhalter bei " + t.placeholders.map((k) => tagNames[k]).join(", "), "warn"));
@@ -565,6 +584,7 @@ async function refresh() {
   try {
     const data = await load("/api/library");
     tracks = data.tracks;
+    indexAlbums(data);
     local = tracks.filter(present);
     $("#review-count").textContent = tracks.filter((t) => t.review).length;
     $("#timestamp").textContent =
@@ -583,4 +603,146 @@ async function refresh() {
   }
 }
 $("#refresh").onclick = refresh;
+
+const kindNames = {
+  song: "Musiktitel", radio_show: "Radioshows", dj_mix: "DJ-Mixe", album_mix: "Album-Mixe",
+  live_set: "Live-Sets", podcast: "Podcasts", other: "Sonstige", unknown: "Ungeklärt",
+};
+let groups = [], research = {}, kinds = {}, hints = {}, byTrack = new Map(), byId = new Map();
+const typeField = $("#album-type"), sourceField = $("#album-availability");
+function indexAlbums(data) {
+  groups = data.albums || [];
+  research = data.research || {};
+  kinds = data.kinds || {};
+  hints = data.hints || {};
+  byId = new Map(tracks.map(t => [t.id, t]));
+  byTrack = new Map();
+  const types = new Set();
+  for (const a of groups) {
+    const ids = new Set(a.editions.flatMap(e => e.tracks.map(r => r.track_id)));
+    a.members = [...ids].map(id => byId.get(id));
+    a.year = a.first_release_date?.slice(0, 4) ||
+      a.editions.map(e => e.release_date?.slice(0, 4)).filter(Boolean).sort()[0];
+    a.types = (a.kind || "Sonstige").split(" / ");
+    for (const type of a.types) types.add(type);
+    a.links = a.editions.flatMap(e => e.links);
+    for (const id of ids) {
+      if (!byTrack.has(id)) byTrack.set(id, []);
+      byTrack.get(id).push(a);
+    }
+  }
+  typeField.replaceChildren(new Option("Alle Veröffentlichungen", ""),
+    ...[...types].sort().map(type => new Option(type, type)));
+  const items = Object.values(research);
+  $("#research-summary").textContent = items.filter(r => r.outcome === "matched").length +
+    " von " + items.length + " recherchierten Titeln zugeordnet →";
+}
+$("#research-summary").onclick = () => go("bibliothek", { research: "all" });
+typeField.onchange = sourceField.onchange = () => go("alben", {
+  q: search.value, type: typeField.value, source: sourceField.value,
+});
+function albumArt(a) {
+  const box = make("span", "art album-art", icon("music"));
+  if (a.group_mbid) {
+    const img = new Image();
+    img.alt = "";
+    img.loading = "lazy";
+    img.src = "/api/album-covers/" + encodeURIComponent(a.group_mbid);
+    img.onerror = () => img.remove();
+    box.append(img);
+  }
+  return box;
+}
+function renderAlbums() {
+  const query = fold(search.value.trim());
+  const visible = groups.filter(a => {
+    if (typeField.value && !a.types.includes(typeField.value)) return false;
+    if (sourceField.value === "stream" && !a.links.some(l => l.provider === "TIDAL" && l.url)) return false;
+    if (sourceField.value === "offers" && !a.links.some(l => l.kind !== "stream" && l.url)) return false;
+    return fold([a.title, a.artist, ...a.editions.map(e => e.title),
+      ...a.members.flatMap(t => [t.artist, t.display_title])].join(" ")).includes(query);
+  });
+  const n = visible.reduce((count, a) => count + a.editions.length, 0);
+  $("#album-total").textContent = visible.length + (visible.length === 1 ? " Album" : " Alben") +
+    " · " + n + (n === 1 ? " Ausgabe" : " Ausgaben");
+  const grid = $("#album-grid");
+  grid.replaceChildren();
+  if (!visible.length) grid.append(text("p", "Keine passenden Alben."));
+  for (const a of visible) {
+    const kind = a.types.includes("Compilation") ? "Compilation" : a.types[0];
+    const tile = button("tile album-tile", () => openAlbum(a), albumArt(a),
+      text("b", a.title), text("small", a.artist),
+      text("small", [kind, a.year, a.members.length + " im Index"].filter(Boolean).join(" · ")));
+    tile.title = a.title + " · " + a.artist;
+    grid.append(tile);
+  }
+}
+function external(label, url) {
+  const el = text("a", label + " ↗", "reference");
+  if (url?.startsWith("https://")) {
+    el.href = url;
+    el.target = "_blank";
+    el.rel = "noopener noreferrer";
+  }
+  return el;
+}
+function showLinks(links, prefix = "") {
+  for (const l of links) {
+    if (!l.url) continue;
+    const label = { stream: "Streaming", purchase: "Kaufen", free: "Gratis-Download",
+      name_your_price: "Preis selbst wählen" }[l.kind];
+    const note = l.status === "uncertain" ? " · Region ungeprüft" : "";
+    const el = external(prefix + l.provider + " · " + label + note, l.url);
+    el.title = "Quelle " + l.source + " · " + l.checked_at;
+    details.append(el);
+  }
+}
+function openAlbum(a) {
+  drawer("Albumdetails");
+  details.append(make("div", "track-intro", albumArt(a), make("div", "",
+    text("h2", a.title), text("p", a.artist), text("p", [a.kind, a.year].filter(Boolean).join(" · ")))),
+    fields({ "Im Index": String(a.members.length), Lokal: String(a.members.filter(present).length),
+      "Original bestätigt": String(a.members.filter(t => t.original === "yes").length) }));
+  if (a.group_mbid) details.append(external("MusicBrainz", "https://musicbrainz.org/release-group/" + a.group_mbid));
+  for (const e of a.editions) {
+    const caption = [e.country, e.release_date, e.format, e.total_tracks && e.total_tracks + " Titel"]
+      .filter(Boolean).join(" · ");
+    details.append(text("h3", e.title), text("p", caption));
+    for (const r of e.tracks) {
+      const t = byId.get(r.track_id);
+      details.append(button("edition-entry", () => openTrack(t), text("span", r.disc + "." + (r.number || r.position)),
+        text("b", t.display_title), icon("angle")));
+    }
+    showLinks(e.links);
+    if (e.release_mbid) details.append(external("Ausgabe auf MusicBrainz", "https://musicbrainz.org/release/" + e.release_mbid));
+  }
+}
+function showResearch(t) {
+  if (hints[t.id]) {
+    const notes = make("details", "", text("summary", "Albumangaben aus den Quellen"));
+    for (const name of hints[t.id]) notes.append(text("p", name));
+    details.append(notes);
+  }
+  const r = research[t.id];
+  if (!r) return;
+  const state = { matched: "Zugeordnet", review: "Zu prüfen", unknown: "Offen", error: "Fehler", rejected: "Verworfen" };
+  details.append(text("h3", "Recherche · " + state[r.outcome]),
+    text("p", r.cohort + " · " + r.reason));
+  if (r.recording_mbid) {
+    details.append(external(r.artist_credit + " – " + r.canonical_title, "https://musicbrainz.org/recording/" + r.recording_mbid));
+  } else {
+    for (const c of r.candidates) details.append(external(c.artist + " – " + c.title +
+      " · " + duration({ duration_seconds: c.seconds }), "https://musicbrainz.org/recording/" + c.mbid));
+  }
+  showLinks(r.links);
+  const related = byTrack.get(t.id) || [];
+  if (related.length) details.append(text("h3", "Veröffentlichungen"));
+  for (const a of related) {
+    details.append(button("edition-entry", () => openAlbum(a), albumArt(a),
+      text("b", a.title), icon("angle")));
+    for (const e of a.editions) {
+      if (e.tracks.some(row => row.track_id === t.id)) showLinks(e.links, "Album · ");
+    }
+  }
+}
 refresh();

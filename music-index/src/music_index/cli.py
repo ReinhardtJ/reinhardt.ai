@@ -239,3 +239,40 @@ def separate(
             db.execute("BEGIN IMMEDIATE")
             catalog.separate(db, a, b, undo)
         typer.echo(f"Tracks {a} and {b} {'may match again' if undo else 'stay separate'}")
+
+
+@app.command()
+def enrich(snapshot: Path | None = None, apply: bool = typer.Option(False, "--apply")):
+    """Classify tracks, collect IDs and optionally import reviewed research. Preview by default."""
+    from .enrichment import apply_research, prepare, report
+
+    def run(db):
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if snapshot:
+                apply_research(db, json.loads(snapshot.read_text(encoding="utf-8")))
+            else:
+                prepare(db)
+            emit({"applied": apply, **report(db)})
+
+    try:
+        if apply:
+            with database() as db:
+                run(db)
+        else:
+            import tempfile
+
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "preview.db"
+                with (
+                    closing(
+                        sqlite3.connect(database_path().as_uri() + "?mode=ro", uri=True)
+                    ) as src,
+                    closing(sqlite3.connect(path)) as copy,
+                ):
+                    src.backup(copy)
+                with closing(connect(path)) as db:
+                    run(db)
+    except (ValueError, KeyError, TypeError, sqlite3.Error, OSError) as exc:
+        typer.echo(f"Invalid research import: {exc}", err=True)
+        raise typer.Exit(1) from exc

@@ -18,7 +18,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import catalog
+from . import catalog, enrichment
 
 UI = Path(__file__).with_name("ui")
 MAX_DECODERS = BoundedSemaphore(3)
@@ -95,7 +95,8 @@ def create_app(database: Path, music: Path, tailnet_host: str = ""):
         with closing(reader(database)) as db:
             rows = [dict(t, review=catalog.needs_review(t)) for t in catalog.library(db)]
             return JSONResponse(
-                {"tracks": rows, "modified": database.stat().st_mtime}, headers=HEADERS
+                {"tracks": rows, "modified": database.stat().st_mtime, **enrichment.collection(db)},
+                headers=HEADERS,
             )
 
     def detail(request):
@@ -106,6 +107,18 @@ def create_app(database: Path, music: Path, tailnet_host: str = ""):
             if not row:
                 raise HTTPException(404)
             return JSONResponse(catalog.details(db, row), headers=HEADERS)
+
+    def album_cover(request):
+        group = str(request.path_params["group"])
+        folder = database.parent / "covers"
+        path = folder / (group + ".jpg")
+        if not path.is_file() or path.is_symlink() or folder.is_symlink():
+            raise HTTPException(404)
+        return FileResponse(
+            path,
+            media_type="image/jpeg",
+            headers={**HEADERS, "Cache-Control": "private, max-age=3600"},
+        )
 
     def cover(request):
         digest = request.path_params["digest"]
@@ -140,6 +153,7 @@ def create_app(database: Path, music: Path, tailnet_host: str = ""):
             Route("/health", health),
             Route("/api/library", library),
             Route("/api/tracks/{id:int}", detail),
+            Route("/api/album-covers/{group:uuid}", album_cover),
             Route("/api/covers/{digest}", cover),
             Route("/{name}", asset),
         ],

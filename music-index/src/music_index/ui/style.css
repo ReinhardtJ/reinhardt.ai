@@ -169,7 +169,7 @@ dt { color: var(--muted) }
   .ring { width: 41% }
   .ring-label b { font-size: 23px }
   #albums { grid-template-columns: repeat(6,minmax(0,1fr)) }
-  .tile:nth-child(n+7) { display:none }
+  #albums .tile:nth-child(n+7) { display:none }
 }
 @media (max-width:960px) {
   nav .ico { display: none }
@@ -184,7 +184,7 @@ dt { color: var(--muted) }
   .songs { grid-template-columns: minmax(0,1fr) 110px 50px 68px 90px 16px; gap: 10px }
   .songs>span:nth-child(2) { display: none }
   #albums { grid-template-columns: repeat(5,minmax(0,1fr)) }
-  .tile:nth-child(n+6) { display:none }
+  #albums .tile:nth-child(n+6) { display:none }
 }
 @media (max-width:790px) {
   :root { --pad: 20px }
@@ -197,7 +197,7 @@ dt { color: var(--muted) }
   .chart { margin-top: 15px }
   .legend { gap: 0 20px }
   #albums { grid-template-columns: repeat(4,minmax(0,1fr)) }
-  .tile:nth-child(n+5) { display:none }
+  #albums .tile:nth-child(n+5) { display:none }
   .metrics { gap: 12px; font-size: 14px }
   .hero .wall { left: 43% }
   .songs { grid-template-columns: minmax(0,1fr) 112px 18px }
@@ -216,8 +216,8 @@ dt { color: var(--muted) }
   .panel:last-child { grid-column: auto }
   .pair,.bar,.quality-row { font-size: 14px }
   .bar { grid-template-columns: 105px 1fr 44px }
-  .tile:nth-child(n+5) { display: block }
-  .tile:nth-child(n+7) { display: none }
+  #albums .tile:nth-child(n+5) { display: block }
+  #albums .tile:nth-child(n+7) { display: none }
   #albums { grid-template-columns: repeat(3,minmax(0,1fr)) }
   .hero .intro { padding: 28px 19px }
   .hero .wall { inset: 0; mask-image: linear-gradient(90deg,transparent 4%,#0002 48%,#0009) }
@@ -255,3 +255,26 @@ dt { color: var(--muted) }
   .quality-row { font-size: 13px }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important } }
+
+#album-total { color: var(--muted); font-size: 14px }
+.album-tools { display: flex; flex-wrap: wrap; gap: 10px; margin: 24px 0 }
+#research-summary { margin-left: auto; color: var(--green) }
+#album-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(170px,1fr)); gap: 28px 18px }
+.album-tile { align-self: start }
+.album-tile small:last-child { color: var(--light); font-size: 12px; margin-top: 6px }
+.album-art { background: linear-gradient(140deg,#383742,#22242b); color: var(--green) }
+.album-tile .album-art svg { width: 23%; height: 23% }
+.reference { display: block; width: fit-content; color: var(--green); margin: 11px 0; font-size: 14px }
+.reference:hover { text-decoration: underline }
+.edition-entry { display: grid; width: 100%; padding: 10px 0; gap: 14px; align-items: center;
+  grid-template-columns: 44px 1fr 20px; font-size: 14px; border-bottom: 1px solid var(--line) }
+.edition-entry:hover { color: var(--green) }
+.edition-entry span { color: var(--muted) }
+@media (max-width: 1030px) { nav .ico { display: none } .top { gap: 16px } }
+@media (max-width: 790px) { .top { gap: 0 } }
+@media (max-width: 640px) {
+  #album-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 22px 12px }
+  #research-summary { margin: 6px 0 }
+  .album-tools select { width: 100% }
+  nav { overflow-x: auto; white-space: nowrap }
+}
