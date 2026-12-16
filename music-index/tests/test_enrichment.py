@@ -134,6 +134,33 @@ def test_decisions_survive_merge_separation_and_rescan(legacy, tmp_path):
         assert not db.execute("pragma foreign_key_check").fetchall()
 
 
+def test_manual_decision_replaces_review_and_is_final(legacy):
+    with closing(connect(legacy)) as db:
+        review = snapshot()
+        entry = review["entries"][0]
+        review["entries"] = [
+            dict(entry, outcome="review", recording_mbid=None, editions=[], links=[])
+        ]
+        with db:
+            apply_research(db, review)
+        decision = snapshot()
+        decision["batch"] = "manual"
+        decision["entries"][0]["manual"] = True
+        with db:
+            apply_research(db, decision)
+            apply_research(db, decision)
+        item = collection(db)["research"][1]
+        assert item["manual"] == 1 and item["outcome"] == "matched"
+        assert item["recording_mbid"] == RECORDING
+        decision["entries"][0]["reason"] = "changed"
+        with pytest.raises(ValueError, match="existing decision"), db:
+            apply_research(db, decision)
+        decision["entries"][0]["manual"] = "yes"
+        decision["batch"] = "other"
+        with pytest.raises(TypeError, match="boolean"), db:
+            apply_research(db, review | {"entries": [dict(decision["entries"][0])]})
+
+
 def test_stale_review_rolls_back(legacy):
     with closing(connect(legacy)) as db:
         batch = snapshot()

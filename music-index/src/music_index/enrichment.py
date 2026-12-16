@@ -170,6 +170,9 @@ def apply_research(db, snapshot):
         if track in seen:
             raise ValueError("Repeated track")
         seen.add(track)
+        manual = entry.get("manual", False)
+        if not isinstance(manual, bool):
+            raise TypeError("Expected manual as boolean")
         actual = db.execute("SELECT title,artist FROM tracks WHERE id=?", (track,)).fetchone()
         if not actual or tuple(actual) != (entry["title"], entry["artist"]):
             raise ValueError(f"Stale track {track}")
@@ -189,7 +192,7 @@ def apply_research(db, snapshot):
         source = entry["source"]
         db.execute(
             """INSERT INTO research(track_id,batch,cohort,source,outcome,recording_mbid,
-            candidates,reason,import_key) VALUES (?,?,?,?,?,?,?,?,?)""",
+            candidates,reason,manual,import_key) VALUES (?,?,?,?,?,?,?,?,?,?)""",
             (
                 track,
                 batch,
@@ -199,6 +202,7 @@ def apply_research(db, snapshot):
                 mbid,
                 json.dumps(entry["candidates"], ensure_ascii=False),
                 entry["reason"],
+                int(manual),
                 key,
             ),
         )
