@@ -74,4 +74,38 @@ WITH ranked AS (
 )
 SELECT * FROM ranked WHERE position = 1;
 
-PRAGMA user_version = 1;
+CREATE TABLE IF NOT EXISTS playlists (
+    id INTEGER PRIMARY KEY,
+    platform TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL,
+    UNIQUE(platform, external_id)
+);
+
+CREATE TABLE IF NOT EXISTS external_tracks (
+    id INTEGER PRIMARY KEY,
+    platform TEXT NOT NULL,
+    external_id TEXT,
+    url TEXT,
+    fallback_key TEXT,
+    title TEXT NOT NULL,
+    artist TEXT,
+    album TEXT,
+    duration_seconds INTEGER CHECK(duration_seconds >= 0),
+    track_id INTEGER NOT NULL REFERENCES tracks(id),
+    CHECK ((external_id IS NULL) != (fallback_key IS NULL)),
+    UNIQUE(platform, external_id),
+    UNIQUE(platform, fallback_key)
+);
+CREATE INDEX IF NOT EXISTS external_track ON external_tracks(track_id);
+
+CREATE TABLE IF NOT EXISTS playlist_entries (
+    playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK(position > 0),
+    external_track_id INTEGER NOT NULL REFERENCES external_tracks(id),
+    PRIMARY KEY(playlist_id, position)
+);
+CREATE INDEX IF NOT EXISTS entry_track ON playlist_entries(external_track_id);
+
+PRAGMA user_version = 2;

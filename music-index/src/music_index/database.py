@@ -13,10 +13,16 @@ def connect(path: Path, *, create=False) -> sqlite3.Connection:
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys = ON")
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version == 0 and create:
-        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone():
-            raise ValueError("Refusing to initialize a non-empty database")
-        db.executescript(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
-    elif version != 1:
+    if (
+        version == 0
+        and create
+        and db.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone()
+    ):
+        raise ValueError("Refusing to initialize a non-empty database")
+    if version == 1 or (version == 0 and create):
+        schema = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
+        with db:
+            db.executescript("BEGIN IMMEDIATE;\n" + schema)
+    elif version != 2:
         raise ValueError(f"Unknown schema version {version}")
     return db

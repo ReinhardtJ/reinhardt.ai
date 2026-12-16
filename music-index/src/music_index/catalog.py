@@ -4,22 +4,31 @@ import json
 from collections import Counter, defaultdict
 from datetime import date
 from pathlib import PurePosixPath
-from unicodedata import normalize
 
 from .metadata import CHECKED, CORE
+from .text import folded
 
 PLACEHOLDERS = {"unknown", "unknown artist", "unknown album", "unknown title", "unbekannt"}
 
 
-def folded(text):
-    return normalize("NFC", text).casefold()
-
-
 def library(db):
+    memberships = defaultdict(list)
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 2:
+        for item in db.execute("""
+            SELECT e.track_id, p.id, p.name, p.platform, p.url AS playlist_url,
+                   pe.position, e.external_id, e.url, e.duration_seconds
+            FROM playlist_entries pe JOIN playlists p ON p.id=pe.playlist_id
+            JOIN external_tracks e ON e.id=pe.external_track_id
+            ORDER BY p.id, pe.position
+        """):
+            memberships[item["track_id"]].append(dict(item))
     for row in db.execute(
         "SELECT * FROM library ORDER BY artist COLLATE NOCASE, title COLLATE NOCASE, id"
     ):
         track = dict(row)
+        track["playlists"] = memberships[row["id"]]
+        if not track["sha256"] and track["playlists"]:
+            track["duration_seconds"] = track["playlists"][0]["duration_seconds"]
         del track["position"]
         for flag in ("present", "lossless", "has_cover", "is_video"):
             if track[flag] is not None:

@@ -205,3 +205,12 @@ def mark_original(
     with database() as db:
         catalog.mark_original(db, track_id, status, source, purchased_on)
         typer.echo(f"Track {track_id} original={status}")
+
+
+@app.command()
+def import_playlist(snapshot: Path):
+    """Import one complete JSON playlist, replacing its previous order."""
+    from .playlists import import_playlist as ingest
+
+    with database() as db:
+        emit(ingest(db, json.loads(snapshot.read_text(encoding="utf-8"))))

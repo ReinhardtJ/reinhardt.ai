@@ -296,7 +296,10 @@ function filterControls() {
   const controls = $("#filters");
   controls.replaceChildren();
   const formats = Object.fromEntries([...new Set(local.map((t) => t.format))].sort().map((k) => [k, k]));
+  const playlists = Object.fromEntries(tracks.flatMap(t =>
+    (t.playlists || []).map(p => [p.id, p.platform + " · " + p.name])));
   const options = [
+    ...(Object.keys(playlists).length ? [["playlist", "Alle Playlists", playlists]] : []),
     [
       "tag",
       "Alle Tags",
@@ -309,8 +312,9 @@ function filterControls() {
     ["quality", "Audioqualität", buckets],
     [
       "sort",
-      "Interpret A–Z",
+      filters.playlist ? "Playlist-Reihenfolge" : "Interpret A–Z",
       {
+        ...(filters.playlist ? { artist: "Interpret A–Z" } : {}),
         title: "Titel A–Z",
         duration: "Dauer absteigend",
         bitrate: "Bitrate absteigend",
@@ -354,7 +358,7 @@ function libraryRow(t) {
       make(
         "span",
         "track-text",
-        text("b", t.display_title),
+        text("b", (t.playlistPosition ? t.playlistPosition + ". " : "") + t.display_title),
         text("small", t.review ? issue : subtitle, t.review ? "warn" : ""),
       ),
     ),
@@ -362,7 +366,7 @@ function libraryRow(t) {
     text("span", t.sha256 ? audio : "–"),
     text("span", duration(t)),
     text("span", t.present ? "Lokal" : "Fehlt", t.present ? "ok" : "warn"),
-    text("span", originLabels[t.original]),
+    text("span", originLabels[t.original] || "–"),
     icon("angle"),
   );
   row.title = subtitle + " · " + t.display_title;
@@ -371,7 +375,10 @@ function libraryRow(t) {
 const compare = new Intl.Collator("de", { sensitivity: "base", numeric: true });
 function renderList() {
   const q = fold(search.value.trim());
-  const rows = tracks.filter((t) => {
+  const source = filters.playlist ? tracks.flatMap(t => (t.playlists || [])
+    .filter(p => String(p.id) === filters.playlist)
+    .map(p => ({ ...t, playlistPosition: p.position }))) : tracks;
+  const rows = source.filter((t) => {
     if (page === "pruefliste" && !t.review) return false;
     if (filters.tag && (!t.present || !missing[filters.tag][1](t))) return false;
     if (filters.original && (!t.present || t.original !== filters.original)) return false;
@@ -390,6 +397,7 @@ function renderList() {
   });
   const col = { duration: "duration_seconds", bitrate: "bitrate_bps", size: "size_bytes" }[filters.sort];
   rows.sort((a, b) => {
+    if (filters.playlist && !filters.sort) return a.playlistPosition - b.playlistPosition;
     if (col) return (b[col] || 0) - (a[col] || 0);
     const order =
       filters.sort === "title"
@@ -482,11 +490,24 @@ async function openTrack(t) {
     text("h3", "Verfügbarkeit"),
     fields({
       Datei: t.present ? "Lokal vorhanden" : "Fehlt lokal",
-      Original: originLabels[t.original],
+      Original: originLabels[t.original] || "–",
       ...(t.source ? { Quelle: t.source } : {}),
       ...(t.purchased_on ? { Kaufdatum: t.purchased_on } : {}),
     }),
   );
+  if (t.playlists?.length) {
+    details.append(text("h3", "Playlists"));
+    for (const p of t.playlists) {
+      const label = p.platform + " · " + p.name + " · Nr. " + p.position;
+      const link = text("a", label + (p.url ? " ↗" : " · Ohne Titellink"));
+      if (p.url?.startsWith("https://")) {
+        link.href = p.url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+      }
+      details.append(make("p", "", link));
+    }
+  }
   if (!t.sha256) return;
   details.append(
     text("h3", "Metadaten"),
