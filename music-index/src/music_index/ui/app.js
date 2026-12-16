@@ -276,6 +276,8 @@ function route() {
   const [target, query] = location.hash.slice(1).split("?");
   page = Object.hasOwn(names, target) ? target : "uebersicht";
   filters = Object.fromEntries(new URLSearchParams(query));
+  // Existing bookmarks for individual mix formats now open the combined filter.
+  if (["radio_show", "dj_mix", "album_mix", "live_set"].includes(filters.kind)) filters.kind = "mix";
   search.value = filters.q || "";
   for (const a of document.querySelectorAll("nav a")) {
     if (a.hash === "#" + page) a.setAttribute("aria-current", "page");
@@ -604,10 +606,7 @@ async function refresh() {
 }
 $("#refresh").onclick = refresh;
 
-const kindNames = {
-  song: "Musiktitel", radio_show: "Radioshows", dj_mix: "DJ-Mixe", album_mix: "Album-Mixe",
-  live_set: "Live-Sets", podcast: "Podcasts", other: "Sonstige", unknown: "Ungeklärt",
-};
+const kindNames = { song: "Einzeltitel", mix: "Mix" };
 let groups = [], research = {}, kinds = {}, hints = {}, byTrack = new Map(), byId = new Map();
 const typeField = $("#album-type"), sourceField = $("#album-availability");
 function indexAlbums(data) {

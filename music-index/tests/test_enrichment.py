@@ -9,7 +9,7 @@ from typer.testing import CliRunner
 from music_index import catalog, scanner
 from music_index.cli import app
 from music_index.database import connect
-from music_index.enrichment import apply_research, classify, collection, prepare
+from music_index.enrichment import apply_research, classify, collection, content_kind, prepare
 from music_index.web import create_app
 
 GROUP = "00000000-0000-4000-8000-000000000001"
@@ -125,7 +125,10 @@ def test_decisions_survive_merge_separation_and_rescan(legacy, tmp_path):
         scanner.scan(db, music, allow_empty=True)
         prepare(db)
         data = collection(db)
-        assert data["kinds"][2] == "other"
+        assert data["kinds"][2] is None
+        assert (
+            db.execute("SELECT kind FROM track_metadata WHERE track_id=2").fetchone()[0] == "other"
+        )
         assert data["research"][2]["canonical_title"] == "Canonical"
         assert data["albums"][0]["editions"][0]["tracks"][0]["track_id"] == 2
         assert not db.execute("pragma foreign_key_check").fetchall()
@@ -149,3 +152,14 @@ def test_classification():
         "radio_show",
         "Series",
     )
+
+
+def test_content_kind():
+    for source in ("dj_mix", "live_set", "album_mix", "radio_show"):
+        assert content_kind(source, None) == "mix"
+    for title in ("Song (Remix)", "Song (Original Mix)", "Extended Mix"):
+        assert content_kind("song", title) == "song"
+    assert content_kind("song", "A vs B [Mashup]") == "mix"
+    assert content_kind("song", "A vs B [Mashup]", locked=True) == "song"
+    assert content_kind("unknown", None) is None
+    assert content_kind("unknown", "Top 10 | Electronic Music") == "mix"

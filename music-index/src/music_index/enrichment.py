@@ -273,6 +273,19 @@ def report(db):
     return result
 
 
+def content_kind(kind, title, locked=False):
+    """Group detailed source classifications by the number of songs in the audio."""
+    if kind in {"radio_show", "dj_mix", "album_mix", "live_set"}:
+        return "mix"
+    if not locked and kind in {"song", "unknown"}:
+        title = (title or "").casefold()
+        if re.search(r"\b(?:mash[ -]?up|mega[ -]?mix|mini[ -]?mix|medley)\b", title):
+            return "mix"
+        if re.search(r"^(?:top \d+ \||best of .+ music\b|\d+ hours? of .+ music\b)", title):
+            return "mix"
+    return "song" if kind == "song" else None
+
+
 def collection(db):
     """Assemble related records once per read transaction. Support pre-migration readers."""
     if db.execute("PRAGMA user_version").fetchone()[0] < 4:
@@ -309,5 +322,10 @@ def collection(db):
         "hints": dict(conflicts),
         "albums": list(albums.values()),
         "research": outcomes,
-        "kinds": dict(db.execute("SELECT track_id,kind FROM track_metadata")),
+        "kinds": {
+            track: content_kind(kind, title, locked)
+            for track, kind, title, locked in db.execute(
+                "SELECT m.track_id,m.kind,t.title,m.locked FROM track_metadata m JOIN tracks t ON t.id=m.track_id"
+            )
+        },
     }
