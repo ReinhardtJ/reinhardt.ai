@@ -9,7 +9,9 @@ from pathlib import Path
 
 import mutagen
 
+from . import catalog
 from .metadata import CHECKED, EXTENSIONS, FIELDS, read_metadata
+from .text import folded
 
 
 def fail(error):
@@ -72,9 +74,40 @@ def save_metadata(db, path, digest, size, track_id):
     return track_id
 
 
+def existing_entry(db, track_id):
+    """The one entry without a local file that a new file plainly belongs to, if any."""
+    new = db.execute(
+        "SELECT title, artist, duration_seconds FROM files WHERE track_id=? AND error IS NULL",
+        (track_id,),
+    ).fetchone()
+    if not new or not new["title"] or not new["artist"] or new["duration_seconds"] is None:
+        return None
+    # Same rule as the playlist import: exact artist and title, at most 2 seconds apart.
+    candidates = db.execute(
+        """SELECT DISTINCT c.id FROM (
+               SELECT id, title, artist, duration_seconds FROM library
+               UNION ALL SELECT track_id, title, artist, duration_seconds FROM external_tracks
+           ) c
+           WHERE c.id != :id AND fold(c.title)=:title AND fold(c.artist)=:artist
+           AND abs(c.duration_seconds-:duration) <= 2
+           AND NOT EXISTS (SELECT 1 FROM files f JOIN paths p USING(sha256)
+                           WHERE f.track_id=c.id AND p.present)
+           AND NOT EXISTS (SELECT 1 FROM separate_tracks
+                           WHERE a=min(c.id, :id) AND b=max(c.id, :id))""",
+        {
+            "id": track_id,
+            "title": folded(new["title"]),
+            "artist": folded(new["artist"]),
+            "duration": new["duration_seconds"],
+        },
+    ).fetchall()
+    return candidates[0][0] if len(candidates) == 1 else None
+
+
 def scan(db: sqlite3.Connection, root: Path, *, full=False, allow_empty=False):
     if not root.is_dir():
         raise ValueError(f"Missing music folder: {root}")
+    db.create_function("fold", 1, lambda s: folded(s or ""), deterministic=True)
     with db:
         db.execute("BEGIN IMMEDIATE")
         old = {
@@ -111,7 +144,7 @@ def scan(db: sqlite3.Connection, root: Path, *, full=False, allow_empty=False):
             "UPDATE paths SET present=0 WHERE path=? AND present=1", ((p,) for p in changed)
         )
         new = len(current - known.keys())
-        scanned = set()
+        scanned, created = set(), []
         for relative, (digest, stamp) in files.items():
             path = root / relative
             if digest not in known or (full and digest not in scanned):
@@ -123,6 +156,8 @@ def scan(db: sqlite3.Connection, root: Path, *, full=False, allow_empty=False):
                         # A replacement at a unique path keeps its track but not its provenance.
                         track_id = previous["track_id"]
                 known[digest] = save_metadata(db, path, digest, stamp[0], track_id)
+                if track_id is None:
+                    created.append(known[digest])
                 scanned.add(digest)
             if stamp != signature(path):
                 raise ValueError(f"File changed while scanning: {relative}. Please retry.")
@@ -133,11 +168,14 @@ def scan(db: sqlite3.Connection, root: Path, *, full=False, allow_empty=False):
                    WHERE present=0 OR mtime_ns!=excluded.mtime_ns OR ctime_ns!=excluded.ctime_ns""",
                 (relative, digest, stamp[1], stamp[2]),
             )
+        # A new file for a known song (e.g. a purchase) completes that entry.
+        attached = 0
+        for track_id in created:
+            if entry := existing_entry(db, track_id):
+                catalog.merge(db, entry, track_id)
+                attached += 1
         # Refresh the display fields from the active version, preserving notes.
-        db.execute("""UPDATE tracks SET (title,artist,album)=(f.title,f.artist,f.album)
-                      FROM library l JOIN files f ON f.sha256=l.sha256
-                      WHERE tracks.id=l.id AND l.present AND f.error IS NULL
-                      AND (tracks.title,tracks.artist,tracks.album) IS NOT (f.title,f.artist,f.album)""")
+        catalog.refresh_titles(db)
         errors = db.execute(
             "SELECT count(*) FROM paths JOIN files USING(sha256) WHERE present AND error IS NOT NULL"
         ).fetchone()[0]
@@ -145,6 +183,8 @@ def scan(db: sqlite3.Connection, root: Path, *, full=False, allow_empty=False):
             "paths": len(files),
             "hashed": hashed,
             "new_files": new,
+            "attached": attached,
+            "new_tracks": len(created) - attached,
             "removed_paths": len(old.keys() - files.keys()),
             "errors": errors,
         }

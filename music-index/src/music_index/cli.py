@@ -214,3 +214,28 @@ def import_playlist(snapshot: Path):
 
     with database() as db:
         emit(ingest(db, json.loads(snapshot.read_text(encoding="utf-8"))))
+
+
+@app.command()
+def merge(keep: int, drop: Annotated[list[int], typer.Argument()]):
+    """Merge tracks into KEEP: files, platform entries and notes move, DROP is removed."""
+    with database() as db:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            for track_id in drop:
+                catalog.merge(db, keep, track_id)
+        typer.echo(f"Merged {', '.join(map(str, drop))} into {keep}")
+
+
+@app.command()
+def separate(
+    a: int,
+    b: int,
+    undo: bool = typer.Option(False, "--undo", help="Allow the pair as candidates again."),
+):
+    """Mark two tracks as different recordings, so they are no duplicate candidates."""
+    with database() as db:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            catalog.separate(db, a, b, undo)
+        typer.echo(f"Tracks {a} and {b} {'may match again' if undo else 'stay separate'}")

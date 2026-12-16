@@ -121,7 +121,11 @@ def test_identical_names_or_ids_are_only_candidates(db, root):
     song(root / "a.wav")
     song(root / "b.wav", extra="different data")
     scanner.scan(db, root)
-    assert {g["match"] for g in catalog.duplicates(db)} == {"recording_mbid", "artist_title"}
+    assert {g["match"] for g in catalog.duplicates(db)} == {
+        "recording_mbid",
+        "artist_title",
+        "similar",
+    }
     assert catalog.stats(db)["tracks"] == 2
 
 
@@ -293,3 +297,101 @@ def test_health_does_not_create_database(tmp_path):
     with TestClient(web.create_app(path, tmp_path), base_url="http://localhost") as client:
         assert client.get("/health").status_code == 503
     assert not path.exists()
+
+
+def entry(db, external_id, title="Überall", artist="Fünf", duration=0):
+    from music_index.playlists import import_playlist
+
+    item = {
+        "external_id": external_id,
+        "url": f"https://example.org/{external_id}",
+        "title": title,
+        "artist": artist,
+        "duration_seconds": duration,
+    }
+    import_playlist(
+        db,
+        {
+            "platform": "Test",
+            "external_id": external_id,
+            "name": external_id,
+            "url": "https://example.org",
+            "count": 1,
+            "entries": [item],
+        },
+    )
+
+
+def test_purchase_completes_existing_entry(db, root):
+    entry(db, "a")
+    db.execute("UPDATE tracks SET notes='wanted'")
+    db.commit()
+    song(root / "Fünf - Überall.wav")
+    result = scanner.scan(db, root)
+    assert result["attached"] == 1 and result["new_tracks"] == 0
+    (track,) = catalog.library(db)
+    assert track["present"] and track["notes"] == "wanted" and track["playlists"]
+    # A replacement under a new name, e.g. a lossless purchase for a rip, keeps the entry.
+    (root / "Fünf - Überall.wav").unlink()
+    song(root / "Überall.wav", extra="purchase")
+    assert scanner.scan(db, root)["attached"] == 1
+    (replaced,) = catalog.library(db)
+    assert replaced["id"] == track["id"] and replaced["path"] == "Überall.wav"
+    assert replaced["original"] == "unknown" and replaced["playlists"]
+
+
+def test_unclear_files_are_only_candidates(db, root):
+    entry(db, "a")
+    entry(db, "b", duration=30)
+    entry(db, "c", title="Überall (Remix)")
+    song(root / "a.wav")
+    assert scanner.scan(db, root)["new_tracks"] == 0
+    db.execute(
+        "DELETE FROM tracks WHERE id NOT IN (SELECT track_id FROM files)"
+        " AND id NOT IN (SELECT track_id FROM external_tracks)"
+    )
+    entry(db, "d", title="Uberall")  # different spelling never attaches
+    song(root / "b.wav", extra="other")  # the entry already has a local file
+    assert scanner.scan(db, root)["new_tracks"] == 1
+    assert len(list(catalog.library(db))) == 5
+
+
+def test_merge_and_separate(db, root):
+    entry(db, "a", title="Überall (Official Video)")
+    entry(db, "b", title="Fünf - Überall (feat. Gast)", duration=1)
+    entry(db, "c", title="Überall", artist="Andere", duration=40)
+    db.execute("UPDATE tracks SET notes='note ' || id")
+    db.commit()
+    similar = [d["items"] for d in catalog.duplicates(db) if d["match"] == "similar"]
+    assert similar == [[1, 2]]
+    catalog.separate(db, 2, 3)
+    catalog.separate(db, 2, 1)
+    assert not catalog.similar(db)
+    with pytest.raises(ValueError):
+        catalog.merge(db, 1, 2)
+    catalog.separate(db, 1, 2, undo=True)
+    catalog.merge(db, 1, 2)
+    (track,) = [t for t in catalog.library(db) if t["id"] == 1]
+    assert track["notes"] == "note 1\nnote 2" and len(track["playlists"]) == 2
+    assert catalog.separated(db) == {(1, 3)}
+    with pytest.raises(ValueError):
+        catalog.merge(db, 1, 1)
+    with pytest.raises(ValueError):
+        catalog.merge(db, 1, 9)
+    assert not db.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_merge_cli(root, tmp_path, monkeypatch):
+    monkeypatch.setenv("MUSIC_PATH", str(root))
+    monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "cli.db"))
+    song(root / "a.wav")
+    song(root / "b.wav", "Other")
+    runner = CliRunner()
+    assert runner.invoke(app, ["scan"]).exit_code == 0
+    assert runner.invoke(app, ["separate", "1", "2"]).exit_code == 0
+    assert runner.invoke(app, ["merge", "1", "2"]).exit_code == 1
+    assert runner.invoke(app, ["separate", "1", "2", "--undo"]).exit_code == 0
+    assert runner.invoke(app, ["merge", "1", "2"]).exit_code == 0
+    with closing(connect(tmp_path / "cli.db")) as db:
+        assert len(list(catalog.library(db))) == 1
+        assert db.execute("SELECT count(*) FROM files WHERE track_id=1").fetchone()[0] == 2

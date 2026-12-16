@@ -108,4 +108,12 @@ CREATE TABLE IF NOT EXISTS playlist_entries (
 );
 CREATE INDEX IF NOT EXISTS entry_track ON playlist_entries(external_track_id);
 
-PRAGMA user_version = 2;
+-- Pairs confirmed as different recordings. Duplicate candidates skip them.
+CREATE TABLE IF NOT EXISTS separate_tracks (
+    a INTEGER NOT NULL REFERENCES tracks(id),
+    b INTEGER NOT NULL REFERENCES tracks(id),
+    PRIMARY KEY (a, b),
+    CHECK (a < b)
+);
+
+PRAGMA user_version = 3;

@@ -6,7 +6,7 @@ from datetime import date
 from pathlib import PurePosixPath
 
 from .metadata import CHECKED, CORE
-from .text import folded
+from .text import core_title, folded
 
 PLACEHOLDERS = {"unknown", "unknown artist", "unknown album", "unknown title", "unbekannt"}
 
@@ -120,6 +120,41 @@ def stats(db):
     }
 
 
+def separated(db):
+    return {tuple(r) for r in db.execute("SELECT a, b FROM separate_tracks")}
+
+
+def similar(db, tolerance=3):
+    """Pairs of tracks with the same core title (any of their names) and similar length."""
+    names, lengths = defaultdict(set), defaultdict(set)
+    for track_id, title, artist, duration in db.execute(
+        """SELECT id, title, artist, NULL FROM tracks
+           UNION ALL SELECT track_id, title, artist, duration_seconds FROM files
+           UNION ALL SELECT track_id, title, artist, duration_seconds FROM external_tracks"""
+    ):
+        if key := core_title(title, artist):
+            names[key].add(track_id)
+        if duration is not None:
+            lengths[track_id].add(duration)
+    skip, pairs = separated(db), {}
+    for key, ids in names.items():
+        ids = sorted(ids)
+        for i, a in enumerate(ids):
+            for b in ids[i + 1 :]:
+                if (a, b) in skip or (a, b) in pairs:
+                    continue
+                deltas = [abs(x - y) for x in lengths[a] for y in lengths[b]]
+                delta = round(min(deltas), 1) if deltas else None
+                if delta is None or delta <= tolerance:
+                    pairs[a, b] = {
+                        "match": "similar",
+                        "key": key,
+                        "items": [a, b],
+                        "delta_seconds": delta,
+                    }
+    return list(pairs.values())
+
+
 def duplicates(db):
     groups = defaultdict(list)
     for row in db.execute("SELECT sha256,path FROM paths WHERE present ORDER BY path"):
@@ -131,11 +166,61 @@ def duplicates(db):
             groups["recording_mbid", t["recording_mbid"]].append(t["id"])
         if t["title"] and t["artist"] and not t["placeholders"]:
             groups["artist_title", (folded(t["artist"]), folded(t["title"]))].append(t["id"])
-    return [
+    exact = [
         {"match": match, "key": key, "items": values}
         for (match, key), values in groups.items()
         if len(values) > 1
     ]
+    return exact + similar(db)
+
+
+def refresh_titles(db, track_id=None):
+    """Show the tags of the active local version, if there is a readable one."""
+    db.execute(
+        """UPDATE tracks SET (title,artist,album)=(f.title,f.artist,f.album)
+           FROM library l JOIN files f ON f.sha256=l.sha256
+           WHERE tracks.id=l.id AND l.present AND f.error IS NULL AND (:id IS NULL OR l.id=:id)
+           AND (tracks.title,tracks.artist,tracks.album) IS NOT (f.title,f.artist,f.album)""",
+        {"id": track_id},
+    )
+
+
+def merge(db, keep, drop):
+    """Move files, platform entries and notes of one track into another, then remove it."""
+    if keep == drop:
+        raise ValueError("Cannot merge a track into itself")
+    rows = {
+        r["id"]: r
+        for r in db.execute("SELECT id, notes FROM tracks WHERE id IN (?,?)", (keep, drop))
+    }
+    if len(rows) != 2:
+        raise ValueError(f"Unknown track {drop if keep in rows else keep}")
+    if (min(keep, drop), max(keep, drop)) in separated(db):
+        raise ValueError(f"Tracks {keep} and {drop} are marked as separate")
+    notes = "\n".join(n for n in (rows[keep]["notes"], rows[drop]["notes"]) if n) or None
+    for table in ("files", "external_tracks"):
+        db.execute(f"UPDATE {table} SET track_id=? WHERE track_id=?", (keep, drop))
+    db.execute("UPDATE tracks SET notes=? WHERE id=?", (notes, keep))
+    for a, b in db.execute(
+        "DELETE FROM separate_tracks WHERE ? IN (a,b) RETURNING a, b", (drop,)
+    ).fetchall():
+        other = b if a == drop else a
+        db.execute(
+            "INSERT OR IGNORE INTO separate_tracks VALUES (?,?)",
+            (min(keep, other), max(keep, other)),
+        )
+    db.execute("DELETE FROM tracks WHERE id=?", (drop,))
+    refresh_titles(db, keep)
+
+
+def separate(db, a, b, undo=False):
+    a, b = min(a, b), max(a, b)
+    if a == b:
+        raise ValueError("Need two different tracks")
+    if undo:
+        db.execute("DELETE FROM separate_tracks WHERE a=? AND b=?", (a, b))
+    else:
+        db.execute("INSERT OR IGNORE INTO separate_tracks VALUES (?,?)", (a, b))
 
 
 def mark_original(db, track_id, status, source=None, purchased_on=None):
