@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Musikindex</title>
+    <link rel="icon" href="/icon.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap top">
+        <a class="brand" href="#uebersicht"
+          ><img alt="" src="/icon.svg" width="32" height="32" />Musikindex</a
+        >
+        <nav aria-label="Hauptnavigation">
+          <a href="#uebersicht" data-icon="overview">Übersicht</a>
+          <a href="#bibliothek" data-icon="library">Bibliothek</a>
+          <a href="#pruefliste" data-icon="review">Prüfliste <span id="review-count"></span></a>
+        </nav>
+        <div class="tools">
+          <label class="search" data-icon="search">
+            <input
+              type="search"
+              aria-label="Musik suchen"
+              placeholder="Suchen …"
+              id="search"
+              autocomplete="off"
+            />
+            <kbd>/</kbd>
+          </label>
+          <button
+            id="refresh"
+            class="square"
+            title="Index neu laden"
+            aria-label="Index neu laden"
+            data-icon="reload"
+          ></button>
+        </div>
+      </div>
+    </header>
+    <main class="wrap">
+      <div id="status" role="status">Index wird geladen …</div>
+      <section id="home" hidden>
+        <div class="hero">
+          <div class="wall" aria-hidden="true"></div>
+          <div class="intro">
+            <h1>Meine Sammlung</h1>
+            <div class="metrics">
+              <span data-icon="music" id="total"></span>
+              <span data-icon="clock" id="duration"></span>
+              <span data-icon="drive" id="storage"></span>
+            </div>
+            <a class="action" href="#bibliothek">Bibliothek öffnen <span data-icon="arrow"></span></a>
+          </div>
+        </div>
+        <div class="panels">
+          <section class="panel">
+            <h2 data-icon="folder">Verfügbarkeit</h2>
+            <div id="availability"></div>
+          </section>
+          <section class="panel">
+            <div class="title-row">
+              <h2 data-icon="tag">Tag-Abdeckung</h2>
+              <button type="button" class="link" id="show-tags">
+                Details <span data-icon="angle"></span>
+              </button>
+            </div>
+            <div class="bars" id="coverage"></div>
+          </section>
+          <section class="panel">
+            <h2 data-icon="wave">Audioqualität</h2>
+            <div class="chart" id="quality"></div>
+          </section>
+        </div>
+        <section class="shelf">
+          <div class="title-row">
+            <h2>Aus der Sammlung</h2>
+            <button type="button" class="link" id="shuffle" data-icon="shuffle">Neu mischen</button>
+          </div>
+          <div id="albums"></div>
+        </section>
+      </section>
+      <section id="browser" hidden>
+        <div class="title-row page-heading">
+          <h1 id="page-title"></h1>
+          <span id="results" role="status"></span>
+        </div>
+        <p id="review-help">Fehlende Titel, Interpreten oder Alben, Platzhalter und Lesefehler.</p>
+        <div id="filters"></div>
+        <div class="columns songs">
+          <span>Titel und Interpret</span><span>Album</span><span>Audio</span><span>Dauer</span
+          ><span>Datei</span><span>Original</span><span></span>
+        </div>
+        <div id="rows"></div>
+        <div id="empty" hidden>
+          <h2>Keine Treffer</h2>
+          <button class="link" id="reset">Alle Titel anzeigen</button>
+        </div>
+      </section>
+      <footer><span data-icon="lock">Schreibgeschützt</span><span id="timestamp"></span></footer>
+    </main>
+    <dialog aria-labelledby="dialog-title">
+      <div class="drawer-header">
+        <h2 id="dialog-title"></h2>
+        <button
+          type="button"
+          class="square"
+          id="close"
+          aria-label="Schließen"
+          data-icon="close"
+          autofocus
+        ></button>
+      </div>
+      <div id="details"></div>
+    </dialog>
+    <noscript>Bitte aktiviere JavaScript für den lokalen Musikindex.</noscript>
+  </body>
+</html>

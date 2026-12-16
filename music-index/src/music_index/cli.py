@@ -1,0 +1,207 @@
+"""Terminal interface. Native paths are configured outside of the catalog."""
+
+import json
+import os
+import sqlite3
+from contextlib import closing, contextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Annotated
+
+import typer
+from rich.console import Console
+from rich.table import Table
+from rich.text import Text
+
+from . import catalog
+from .database import connect
+from .scanner import scan as scan_library
+
+app = typer.Typer(no_args_is_help=True, help="Local music catalog. Audio files are read-only.")
+console = Console()
+JsonFlag = Annotated[
+    bool, typer.Option("--json", help="Include paths and all embedded tags as JSON.")
+]
+
+
+def music_path():
+    return Path(os.getenv("MUSIC_PATH") or Path.home() / "Navidrome/music").expanduser().resolve()
+
+
+def database_path():
+    return (
+        Path(os.getenv("DATABASE_PATH") or Path.home() / "Navidrome/index/music.db")
+        .expanduser()
+        .resolve()
+    )
+
+
+@contextmanager
+def database(*, create=False):
+    path = database_path()
+    try:
+        if path.is_relative_to(music_path()):
+            raise ValueError("DATABASE_PATH must be outside MUSIC_PATH")
+        if create and not music_path().is_dir():
+            raise ValueError(f"Missing music folder: {music_path()}")
+        with closing(connect(path, create=create)) as db:
+            yield db
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
+
+def emit(data):
+    typer.echo(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+@app.command()
+def scan(
+    full: bool = typer.Option(False, "--full", help="Rehash and reread even unchanged files."),
+    allow_empty: bool = typer.Option(
+        False, "--allow-empty", help="Mark all tracks missing if the folder is empty."
+    ),
+):
+    """Scan MUSIC_PATH into DATABASE_PATH. Commit only a complete inventory."""
+    with database(create=True) as db:
+        result = scan_library(db, music_path(), full=full, allow_empty=allow_empty)
+        emit(result)
+        if result["errors"]:
+            typer.echo("Metadata failures. See 'music list --errors'.", err=True)
+            raise typer.Exit(2)
+
+
+@app.command()
+def ui(port: int = typer.Option(8765, min=1, max=65535)):
+    """Serve the read-only dashboard locally or in a container."""
+    import uvicorn
+
+    from .web import create_app
+
+    if not database_path().is_file():
+        raise typer.BadParameter("No index. Run 'music scan' first.")
+    bind = os.getenv("MUSIC_UI_BIND", "127.0.0.1")
+    host = os.getenv("MUSIC_UI_HOST", "").strip()
+    if bind != "127.0.0.1" and not host:
+        raise typer.BadParameter("MUSIC_UI_HOST is required for container deployments.")
+    if host and (not host.endswith(".ts.net") or not all(c.isalnum() or c in ".-" for c in host)):
+        raise typer.BadParameter("Set MUSIC_UI_HOST to the exact tailnet DNS name without a port.")
+    typer.echo(f"Musikindex  http://{bind}:{port}")
+    uvicorn.run(
+        create_app(database_path(), music_path(), host), host=bind, port=port, access_log=False
+    )
+
+
+@app.command()
+def report():
+    """Write a standalone, offline HTML snapshot to standard output."""
+    with database() as db:
+        rows = [catalog.details(db, t) for t in catalog.library(db)]
+        template = Path(__file__).with_name("report.html").read_text(encoding="utf-8")
+        # A tag can contain anything, including a closing </script> element.
+        data = json.dumps(rows, ensure_ascii=False).replace("<", "\\u003c")
+        page = template.replace("__DATE__", datetime.now().strftime("%d.%m.%Y %H:%M"))
+        typer.echo(page.replace("__TRACKS__", data))
+
+
+@app.command()
+def stats():
+    """Summarize availability, quality and missing tags as JSON."""
+    with database() as db:
+        emit(catalog.stats(db))
+
+
+def display(db, rows, as_json):
+    if as_json:
+        emit([catalog.details(db, row) for row in rows])
+        return
+    table = Table(
+        "ID",
+        "Artist",
+        "Title",
+        "Local",
+        "Original",
+        "Codec",
+        "Missing / review",
+        show_edge=False,
+        pad_edge=False,
+        header_style="bold cyan",
+    )
+    for t in rows:
+        issues = t["missing_tags"] + ["? " + key for key in t["placeholders"]]
+        table.add_row(
+            str(t["id"]),
+            Text(t["artist"] or "—"),
+            Text(t["display_title"]),
+            "yes" if t["present"] else "no",
+            t["original"] or "—",
+            (t["codec"] or "—") + (" (video)" if t["is_video"] else ""),
+            Text(
+                t["error"] or ", ".join(issues) or "—",
+                style="yellow" if catalog.needs_review(t) else "",
+            ),
+        )
+    console.print(table)
+    console.print(f"{table.row_count} tracks")
+
+
+@app.command("list")
+def list_tracks(
+    missing: bool = False,
+    incomplete_tags: bool = False,
+    review: Annotated[
+        bool, typer.Option("--review", help="Missing core tags, placeholders or read errors.")
+    ] = False,
+    non_original: bool = False,
+    unknown_original: bool = False,
+    videos: bool = False,
+    errors: bool = False,
+    as_json: JsonFlag = False,
+):
+    """List tracks, optionally filtered. --non-original only includes an explicit 'no'."""
+    with database() as db:
+        rows = catalog.matches(
+            db,
+            missing=missing,
+            incomplete_tags=incomplete_tags,
+            review=review,
+            non_original=non_original,
+            unknown_original=unknown_original,
+            videos=videos,
+            errors=errors,
+        )
+        display(db, rows, as_json)
+
+
+@app.command()
+def search(query: str, as_json: JsonFlag = False):
+    """Search artist, title, album, path or MusicBrainz recording ID."""
+    with database() as db:
+        display(db, catalog.matches(db, query), as_json)
+
+
+@app.command()
+def show(track_id: int):
+    """Show one track with its tags and paths as JSON."""
+    with database() as db:
+        track = next((t for t in catalog.library(db) if t["id"] == track_id), None)
+        if not track:
+            raise ValueError(f"No track with ID {track_id}")
+        emit(catalog.details(db, track))
+
+
+@app.command()
+def duplicates():
+    """Show exact copies and possible matches. Never merge by name or recording ID."""
+    with database() as db:
+        emit(catalog.duplicates(db))
+
+
+@app.command()
+def mark_original(
+    track_id: int, source: str | None = None, status: str = "yes", purchased_on: str | None = None
+):
+    """Set provenance on a local version. Use --status yes/no/unknown and ISO dates."""
+    with database() as db:
+        catalog.mark_original(db, track_id, status, source, purchased_on)
+        typer.echo(f"Track {track_id} original={status}")

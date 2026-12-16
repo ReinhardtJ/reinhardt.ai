@@ -1,0 +1,28 @@
+# Coolify Docker Compose application, base directory /music-index, no public domain.
+# Set MUSIC_UI_HOST to the machine's exact DNS name in Coolify, without port or scheme.
+services:
+  music-index:
+    build:
+      context: .
+    user: "1000:1000"
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - MUSIC_UI_HOST=${MUSIC_UI_HOST}
+    volumes:
+      - /srv/data/navidrome/music:/music:ro
+      - /srv/data/music-index:/data:ro
+    ports:
+      - "127.0.0.1:8765:8765"
+    labels:
+      - traefik.enable=false
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

@@ -1,0 +1,13 @@
+.venv/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.pyc
+*.db
+*.db-*
+*.sqlite*
+data/
+music/
+.env*
+library.html
+library.json

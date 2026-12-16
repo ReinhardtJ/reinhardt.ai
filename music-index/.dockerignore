@@ -1,0 +1,14 @@
+*
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!src/
+!src/music_index/
+!src/music_index/*.py
+!src/music_index/schema.sql
+!src/music_index/report.html
+!src/music_index/ui/
+!src/music_index/ui/app.js
+!src/music_index/ui/style.css
+!src/music_index/ui/index.html
+!src/music_index/ui/icon.svg

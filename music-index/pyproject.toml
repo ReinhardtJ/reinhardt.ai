@@ -1,0 +1,26 @@
+[project]
+name = "music-index"
+version = "0.1.0"
+description = "Read-only music library scanner and SQLite catalog"
+requires-python = ">=3.12"
+dependencies = [
+    "mutagen>=1.47,<2",
+    "typer>=0.16,<1",
+    "rich>=13,<16",
+    "starlette>=1.10,<2",
+    "uvicorn>=0.35,<1",
+    "pillow>=11.3,<14",
+]
+
+[project.scripts]
+music = "music_index.cli:app"
+
+[build-system]
+requires = ["uv_build>=0.9.18,<0.10"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "ruff>=0.12,<1", "httpx2>=2,<3"]
+
+[tool.ruff]
+line-length = 100
