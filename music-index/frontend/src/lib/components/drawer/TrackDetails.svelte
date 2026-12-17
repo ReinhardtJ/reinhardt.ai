@@ -1,0 +1,68 @@
+<script lang="ts">
+  import type { Track } from "../../api/types";
+  import { trackCover } from "../../domain/covers";
+  import { formatDuration, formatNumber, formatSize, kbps } from "../../domain/format";
+  import { originLabel, tagName, TAG_NAMES } from "../../domain/vocabulary";
+  import DetailHeading from "./DetailHeading.svelte";
+  import DetailText from "./DetailText.svelte";
+  import Fields from "./Fields.svelte";
+  import Intro from "./Intro.svelte";
+  import Playlists from "./Playlists.svelte";
+  import ResearchSection from "./ResearchSection.svelte";
+  import TrackTags from "./TrackTags.svelte";
+
+  let { track: t }: { track: Track } = $props();
+
+  const availability = $derived({
+    Datei: t.present ? "Lokal vorhanden" : "Fehlt lokal",
+    Original: originLabel(t.original),
+    ...(t.source ? { Quelle: t.source } : {}),
+    ...(t.purchased_on ? { Kaufdatum: t.purchased_on } : {}),
+  });
+  const metadata = $derived({
+    ...Object.fromEntries(Object.entries(TAG_NAMES).map(([k, name]) => [name, t[k as keyof typeof TAG_NAMES]])),
+    Cover: t.has_cover ? "Eingebettet" : "Fehlt",
+    "MusicBrainz-ID": t.recording_mbid,
+  });
+  const file = $derived({
+    Format: [t.format, t.is_video ? "Video" : null, t.codec !== t.format ? t.codec : null]
+      .filter(Boolean)
+      .join(" · "),
+    Dauer: formatDuration(t.duration_seconds),
+    Bitrate: kbps(t.bitrate_bps) ? kbps(t.bitrate_bps) + " kb/s" : null,
+    Abtastrate: t.sample_rate_hz ? formatNumber(t.sample_rate_hz) + " Hz" : null,
+    ...(t.bit_depth ? { Bittiefe: t.bit_depth + " Bit" } : {}),
+    Größe: formatSize(t.size_bytes ?? 0),
+    Pfad: t.path,
+    "SHA-256": t.sha256,
+    "Index-ID": t.id,
+  });
+</script>
+
+<Intro
+  src={trackCover(t)}
+  title={t.display_title}
+  lines={[t.artist || "Interpret fehlt", t.album || "Album fehlt"]}
+/>
+<ResearchSection track={t} />
+{#if t.error}
+  <DetailText warn>{t.error}</DetailText>
+{/if}
+{#if t.placeholders.length}
+  <DetailText warn>Platzhalter bei {t.placeholders.map(tagName).join(", ")}</DetailText>
+{/if}
+{#if t.missing_tags.length}
+  <DetailText warn>Fehlende Tags · {t.missing_tags.map(tagName).join(", ")}</DetailText>
+{/if}
+<DetailHeading>Verfügbarkeit</DetailHeading>
+<Fields data={availability} />
+{#if t.playlists.length}
+  <Playlists playlists={t.playlists} />
+{/if}
+{#if t.sha256}
+  <DetailHeading>Metadaten</DetailHeading>
+  <Fields data={metadata} />
+  <DetailHeading>Dateidetails</DetailHeading>
+  <Fields data={file} />
+  <TrackTags track={t} />
+{/if}

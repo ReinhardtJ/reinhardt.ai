@@ -1,0 +1,30 @@
+@import "tailwindcss";
+
+/* Centered page column, shared by header and main. */
+@utility page-width {
+  @apply mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8;
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-zinc-950 text-zinc-100 tabular-nums;
+  }
+  body:has(dialog[open]) {
+    @apply overflow-hidden;
+  }
+  a,
+  button {
+    @apply transition-colors;
+  }
+  button:not(:disabled),
+  summary,
+  select {
+    @apply cursor-pointer;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-lime-300;
+  }
+}

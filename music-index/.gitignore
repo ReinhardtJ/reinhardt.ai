@@ -11,3 +11,6 @@ music/
 .env*
 library.html
 library.json
+node_modules/
+# Build output of /frontend
+src/music_index/ui/

@@ -243,9 +243,19 @@ def test_web_is_read_only(root, db, tmp_path):
         pytest.raises(sqlite3.OperationalError, match="readonly"),
     ):
         conn.execute("UPDATE tracks SET notes='no write'")
-    with TestClient(web.create_app(database, root), base_url="http://localhost") as client:
-        for route in ["/", "/style.css", "/app.js", "/icon.svg"]:
+    ui = tmp_path / "ui"
+    (ui / "assets").mkdir(parents=True)
+    for name in ["index.html", "icon.svg", "assets/index-abc.js", "assets/index-abc.css"]:
+        (ui / name).write_text("x")
+    with TestClient(web.create_app(database, root, ui=ui), base_url="http://localhost") as client:
+        for route in ["/", "/icon.svg", "/assets/index-abc.js", "/assets/index-abc.css"]:
             assert client.get(route).status_code == 200
+        script = client.get("/assets/index-abc.js")
+        assert script.headers["content-type"].startswith("text/javascript")
+        assert "immutable" in client.get("/assets/index-abc.css").headers["cache-control"]
+        assert client.get("/").headers["cache-control"] == "no-store"
+        for route in ["/assets", "/assets/missing.js", "/assets/%2e%2e", "/app.js", "/.hidden"]:
+            assert client.get(route).status_code == 404
         assert client.get("/api/library", headers={"Host": "invalid.local"}).status_code == 400
         for method in ["POST", "DELETE", "PATCH", "PUT"]:
             assert client.request(method, "/api/tracks/1").status_code == 405

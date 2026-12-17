@@ -20,6 +20,7 @@ from starlette.routing import Route
 
 from . import catalog, enrichment
 
+# Built by the Svelte project in /frontend (npm run build). Hashed bundles live in ui/assets.
 UI = Path(__file__).with_name("ui")
 MAX_DECODERS = BoundedSemaphore(3)
 HEADERS = {
@@ -69,7 +70,7 @@ def thumbnail(path, digest):
             return out.getvalue()
 
 
-def create_app(database: Path, music: Path, tailnet_host: str = ""):
+def create_app(database: Path, music: Path, tailnet_host: str = "", ui: Path = UI):
     music = music.resolve()
     hosts = ["127.0.0.1", "localhost"]
     if tailnet_host:
@@ -86,10 +87,16 @@ def create_app(database: Path, music: Path, tailnet_host: str = ""):
         return Response(status_code=204, headers=HEADERS)
 
     def asset(request):
-        name = request.url.path[1:] or "index.html"
-        if name not in ("index.html", "app.js", "style.css", "icon.svg"):
+        # Path parameters cannot contain "/", so only files directly in ui or ui/assets match.
+        name = request.path_params.get("name", "index.html")
+        folder = ui / "assets" if request.url.path.startswith("/assets/") else ui
+        path = folder / name
+        if name.startswith(".") or not path.is_file() or path.is_symlink():
             raise HTTPException(404)
-        return FileResponse(UI / name, headers=HEADERS)
+        headers = HEADERS
+        if folder != ui:
+            headers = {**HEADERS, "Cache-Control": "private, max-age=31536000, immutable"}
+        return FileResponse(path, headers=headers)
 
     def library(request):
         with closing(reader(database)) as db:
@@ -155,6 +162,7 @@ def create_app(database: Path, music: Path, tailnet_host: str = ""):
             Route("/api/tracks/{id:int}", detail),
             Route("/api/album-covers/{group:uuid}", album_cover),
             Route("/api/covers/{digest}", cover),
+            Route("/assets/{name}", asset),
             Route("/{name}", asset),
         ],
     )
