@@ -17,7 +17,9 @@ from . import catalog
 from .database import connect
 from .scanner import scan as scan_library
 
-app = typer.Typer(no_args_is_help=True, help="Local music catalog. Audio files are read-only.")
+app = typer.Typer(
+    no_args_is_help=True, help="Local music catalog. Existing audio files are never modified."
+)
 console = Console()
 JsonFlag = Annotated[
     bool, typer.Option("--json", help="Include paths and all embedded tags as JSON.")
@@ -294,3 +296,97 @@ def _preview_or_apply(run, apply):
     except (ValueError, KeyError, TypeError, sqlite3.Error, OSError) as exc:
         typer.echo(f"Invalid research import: {exc}", err=True)
         raise typer.Exit(1) from exc
+
+
+@app.command("import")
+def import_music(
+    path: Annotated[
+        Path | None, typer.Argument(help="Local album ZIP. Omit for a hidden receipt prompt.")
+    ] = None,
+    source: Annotated[
+        str, typer.Option("--from", "--source", help="Input type, currently bandcamp.")
+    ] = ...,
+    apply: Annotated[
+        bool, typer.Option("--apply", help="Publish files and commit the catalog changes.")
+    ] = False,
+    purchased_on: Annotated[
+        str | None,
+        typer.Option("--purchased-on", help="Confirm this ZIP as a purchase (YYYY-MM-DD)."),
+    ] = None,
+    album_url: Annotated[
+        str | None,
+        typer.Option("--album-url", help="Public album page for optional release matching."),
+    ] = None,
+    genre: Annotated[
+        str | None, typer.Option("--genre", help="Fill missing FLAC genre tags.")
+    ] = None,
+):
+    """Preview an album import. Add --apply to publish and update the catalog.
+
+    music import --from bandcamp album.zip
+
+    A local ZIP is processed offline unless you supply --album-url. To confirm
+    ownership, pass --purchased-on YYYY-MM-DD. Existing files are never replaced.
+
+    music import --from bandcamp --apply
+
+    With no path, enter a private receipt at the hidden prompt or via stdin.
+    Receipt mode downloads one FLAC album, also during preview. Only --apply
+    keeps the downloaded ZIP under purchases/ beside the catalog.
+
+    Public album URLs enable Bandcamp and MusicBrainz lookups. Set TIDAL_CLIENT_ID
+    and TIDAL_CLIENT_SECRET for optional TIDAL matching in Germany. Use MUSIC_FFMPEG
+    for an explicit decoder path. Set MUSIC_IMPORT_TMP to a private directory on
+    the music filesystem when music and catalog are on different volumes.
+    """
+    import subprocess
+    import sys
+    import tempfile
+    import zlib
+
+    from mutagen import MutagenError
+
+    from .importing import bandcamp, lookup, media, publish
+
+    if source != "bandcamp":
+        raise typer.BadParameter("Supported input: bandcamp", param_hint="--from")
+    root, db_path = music_path(), database_path()
+    if not db_path.is_file() or db_path.is_relative_to(root) or not root.is_dir():
+        raise typer.BadParameter("Check MUSIC_PATH and DATABASE_PATH and run music scan first")
+    if path and (str(path).startswith(("https:/", "http:/")) or bandcamp.PRIVATE.search(str(path))):
+        raise typer.BadParameter("Use the hidden prompt for receipts")
+    try:
+        folder = Path(
+            os.getenv("MUSIC_IMPORT_TMP") or (db_path.parent if apply else tempfile.gettempdir())
+        ).resolve()
+        if folder.is_relative_to(root):
+            raise ValueError("Keep the staging directory outside MUSIC_PATH")
+        with tempfile.TemporaryDirectory(prefix="music-import-", dir=folder) as temp:
+            receipt = None
+            if path is None:
+                if purchased_on or album_url:
+                    raise ValueError("A receipt provides its own purchase date and URL")
+                receipt = (
+                    typer.prompt("Bandcamp receipt URL", hide_input=True)
+                    if sys.stdin.isatty()
+                    else sys.stdin.readline().strip()
+                )
+                if not receipt:
+                    raise ValueError("Expected a Bandcamp ZIP path or a receipt on stdin")
+            album = bandcamp.load(
+                path, Path(temp), receipt=receipt, url=album_url, purchased_on=purchased_on
+            )
+            found, published = lookup.enrich(album) if album.url else (None, None)
+            media.prepare(album, genre or found, published)
+            emit(publish.execute(db_path, root, album, apply=apply))
+    except (
+        OSError,
+        ValueError,
+        sqlite3.Error,
+        MutagenError,
+        subprocess.TimeoutExpired,
+        EOFError,
+        zlib.error,
+    ) as exc:
+        typer.echo(f"Import failed: {exc}", err=True)
+        raise typer.Exit(1) from None

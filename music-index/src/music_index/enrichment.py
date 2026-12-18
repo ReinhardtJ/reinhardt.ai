@@ -163,9 +163,14 @@ def edition(db, track_id, item, source):
 
 def apply_research(db, snapshot):
     """Import reviewed decisions, never unfiltered search results. Caller owns transaction."""
+    prepare(db)
+    apply_decisions(db, snapshot)
+
+
+def apply_decisions(db, snapshot):
+    """Apply decisions for already classified tracks without refreshing unrelated rows."""
     import hashlib
 
-    prepare(db)
     batch = snapshot["batch"]
     seen = set()
     for entry in snapshot["entries"]:
