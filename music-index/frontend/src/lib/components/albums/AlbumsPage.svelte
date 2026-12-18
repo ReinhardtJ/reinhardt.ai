@@ -27,12 +27,14 @@
   <div class="my-6 flex flex-wrap gap-2.5">
     <Select
       label="Alle Veröffentlichungen"
+      class="sm:w-56"
       options={types}
       value={type}
       onchange={(value) => select({ type: value })}
     />
     <Select
       label="Alle Quellen"
+      class="sm:w-56"
       options={ALBUM_SOURCES}
       value={source}
       onchange={(value) => select({ source: value })}

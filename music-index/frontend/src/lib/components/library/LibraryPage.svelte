@@ -20,16 +20,19 @@
 
 <section>
   <PageHeading title={PAGE_NAMES[page]}>
-    <span class="text-zinc-400" role="status">{formatNumber(rows.length)} Titel</span>
+    <div class="flex items-center gap-4">
+      {#if filtering.active}
+        <LinkButton onclick={() => app.go(page)}>Zurücksetzen</LinkButton>
+      {/if}
+      <span class="text-zinc-400" role="status">{formatNumber(rows.length)} Titel</span>
+    </div>
   </PageHeading>
   {#if page === "pruefliste"}
     <p class="mt-2.5 text-zinc-400">Fehlende Titel, Interpreten oder Alben, Platzhalter und Lesefehler.</p>
   {/if}
   <FilterBar
     controls={filtering.controls}
-    active={filtering.active}
     onchange={(key, value) => app.go(page, { ...filtering.filters, [key]: value })}
-    onreset={() => app.go(page)}
   />
   <TrackColumns />
   <div>

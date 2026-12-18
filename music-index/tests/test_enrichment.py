@@ -107,6 +107,7 @@ def test_preview_migration_and_reimport(legacy, monkeypatch, tmp_path):
         edition = data["albums"][0]["editions"][0]
         assert len(edition["tracks"]) == 1 and edition["total_tracks"] == 10
         assert len(edition["links"]) == 1
+        assert sum(len(v) for v in data["isrcs"].values()) == 2
         assert client.get("/api/album-covers/invalid").status_code == 404
 
 

@@ -27,6 +27,7 @@ export interface Catalog {
   research: Map<number, Research>;
   kinds: Map<number, ContentKind | null>;
   hints: Map<number, string[]>;
+  isrcs: Map<number, string[]>;
   albums: AlbumView[];
   albumsByTrack: Map<number, AlbumView[]>;
   albumTypes: string[];
@@ -83,6 +84,7 @@ export function buildCatalog(data: LibraryResponse): Catalog {
     research: byTrackId(data.research),
     kinds: byTrackId(data.kinds),
     hints: byTrackId(data.hints),
+    isrcs: byTrackId(data.isrcs),
     albums,
     albumsByTrack,
     albumTypes: [...new Set(albums.flatMap((a) => a.types))].sort(),

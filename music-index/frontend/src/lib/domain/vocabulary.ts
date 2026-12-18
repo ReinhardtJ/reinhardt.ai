@@ -1,4 +1,4 @@
-import type { ContentKind, LinkKind, Origin, ResearchOutcome, TagKey, Track } from "../api/types";
+import type { ContentKind, LinkKind, Origin, ResearchOutcome, ResourceLink, TagKey, Track } from "../api/types";
 
 export const TAG_NAMES: Record<TagKey, string> = {
   title: "Titel",
@@ -29,6 +29,15 @@ export const RESEARCH_FILTERS = {
   review: "Zu prüfen",
   unknown: "Offen",
 };
+export const IDENTIFIER_FILTERS = {
+  tidal: "Bei TIDAL",
+  "no-tidal": "Nicht bei TIDAL",
+  mbid: "Mit MusicBrainz-ID",
+  "no-mbid": "Ohne MusicBrainz-ID",
+  isrc: "Mit ISRC",
+  "no-isrc": "Ohne ISRC",
+};
+export type IdentifierFilter = keyof typeof IDENTIFIER_FILTERS;
 export const RESEARCH_STATES: Record<ResearchOutcome, string> = {
   matched: "Zugeordnet",
   review: "Zu prüfen",
@@ -42,6 +51,14 @@ export const LINK_KINDS: Record<LinkKind, string> = {
   purchase: "Kaufen",
   free: "Gratis-Download",
   name_your_price: "Preis selbst wählen",
+};
+
+export const LINK_STATES: Record<ResourceLink["status"], string> = {
+  available: "Verfügbar",
+  unavailable: "Nicht verfügbar",
+  uncertain: "Unklar",
+  error: "Prüfungsfehler",
+  unchecked: "Ungeprüft",
 };
 
 /** Kinds of missing data that the coverage bars and the tag filter know about. */

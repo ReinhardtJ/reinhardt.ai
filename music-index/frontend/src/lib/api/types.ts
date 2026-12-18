@@ -146,7 +146,7 @@ export interface Research {
 
 export type ContentKind = "song" | "mix";
 
-/** `GET /api/library`. Keyed objects use track ids as keys. Older databases omit `hints`. */
+/** `GET /api/library`. Keyed objects use track ids as keys. Older databases omit `hints` and `isrcs`. */
 export interface LibraryResponse {
   tracks: Track[];
   modified: number;
@@ -154,6 +154,8 @@ export interface LibraryResponse {
   research: Record<string, Research>;
   kinds: Record<string, ContentKind | null>;
   hints?: Record<string, string[]>;
+  /** ISRCs per track, from file tags and research. */
+  isrcs?: Record<string, string[]>;
 }
 
 /** `GET /api/tracks/{id}`: the library row plus all present paths and raw embedded tags. */

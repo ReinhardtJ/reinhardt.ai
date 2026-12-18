@@ -293,7 +293,7 @@ def content_kind(kind, title, locked=False):
 def collection(db):
     """Assemble related records once per read transaction. Support pre-migration readers."""
     if db.execute("PRAGMA user_version").fetchone()[0] < 4:
-        return {"albums": [], "research": {}, "kinds": {}}
+        return {"albums": [], "research": {}, "kinds": {}, "isrcs": {}}
     outcomes = {}
     for row in db.execute("""SELECT r.*,m.canonical_title,m.artist_credit,m.version
         FROM research r JOIN track_metadata m USING(track_id) ORDER BY manual, outcome='matched', r.id"""):
@@ -322,7 +322,13 @@ def collection(db):
                 GROUP BY track_id HAVING count(DISTINCT lower(trim(album)))>1)
             GROUP BY track_id,lower(trim(album)) ORDER BY track_id,album"""):
         conflicts[row["track_id"]].append(row["album"])
+    isrcs = defaultdict(list)
+    for track, value in db.execute(
+        "SELECT DISTINCT track_id,value FROM track_identifiers WHERE scheme='isrc' ORDER BY track_id,value"
+    ):
+        isrcs[track].append(value)
     return {
+        "isrcs": dict(isrcs),
         "hints": dict(conflicts),
         "albums": list(albums.values()),
         "research": outcomes,

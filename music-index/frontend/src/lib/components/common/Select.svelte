@@ -22,7 +22,7 @@
 <select
   aria-label={label}
   class={[
-    "h-9 w-full min-w-0 rounded-lg border bg-zinc-900 px-2.5 text-xs hover:bg-zinc-800 sm:w-auto sm:max-w-full sm:text-sm",
+    "h-9 w-full min-w-0 truncate rounded-lg border bg-zinc-900 px-2.5 text-xs hover:bg-zinc-800 sm:text-sm",
     highlight ? "border-lime-300/60 text-lime-300" : "border-zinc-700 text-zinc-300",
     className,
   ]}

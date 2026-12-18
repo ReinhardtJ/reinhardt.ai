@@ -1,8 +1,10 @@
 <script lang="ts">
   import type { Track } from "../../api/types";
   import { trackCover } from "../../domain/covers";
+  import { recordingMbid, tidalLink } from "../../domain/library";
+  import { useApp } from "../../state/app.svelte";
   import { formatDuration, formatNumber, formatSize, kbps } from "../../domain/format";
-  import { originLabel, tagName, TAG_NAMES } from "../../domain/vocabulary";
+  import { LINK_STATES, originLabel, tagName, TAG_NAMES } from "../../domain/vocabulary";
   import DetailHeading from "./DetailHeading.svelte";
   import DetailText from "./DetailText.svelte";
   import Fields from "./Fields.svelte";
@@ -12,6 +14,21 @@
   import TrackTags from "./TrackTags.svelte";
 
   let { track: t }: { track: Track } = $props();
+  const app = useApp();
+
+  const identifiers = $derived.by(() => {
+    const catalog = app.catalog;
+    if (!catalog) return null;
+    const mbid = recordingMbid(t, catalog);
+    const isrcs = catalog.isrcs.get(t.id) ?? [];
+    const tidal = tidalLink(t, catalog);
+    if (!mbid && !isrcs.length && !tidal) return null;
+    return {
+      "MusicBrainz-ID": mbid,
+      ISRC: isrcs.join(", "),
+      TIDAL: tidal ? LINK_STATES[tidal.status] + (tidal.country ? " · " + tidal.country : "") : "Ungeprüft",
+    };
+  });
 
   const availability = $derived({
     Datei: t.present ? "Lokal vorhanden" : "Fehlt lokal",
@@ -53,6 +70,10 @@
 {/if}
 {#if t.missing_tags.length}
   <DetailText warn>Fehlende Tags · {t.missing_tags.map(tagName).join(", ")}</DetailText>
+{/if}
+{#if identifiers}
+  <DetailHeading>Kennungen</DetailHeading>
+  <Fields data={identifiers} />
 {/if}
 <DetailHeading>Verfügbarkeit</DetailHeading>
 <Fields data={availability} />

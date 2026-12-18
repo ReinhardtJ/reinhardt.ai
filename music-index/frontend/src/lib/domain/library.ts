@@ -7,6 +7,8 @@ import {
   CORE_TAGS,
   GAPS,
   gap,
+  IDENTIFIER_FILTERS,
+  type IdentifierFilter,
   KIND_NAMES,
   ORIGIN_LABELS,
   RESEARCH_FILTERS,
@@ -43,6 +45,7 @@ export function filterControls(catalog: Catalog, params: Params) {
   const optional = (present: boolean, definition: Definition) => (present ? [definition] : []);
   const definitions: Definition[] = [
     ...optional(catalog.research.size > 0, ["research", "Recherche", RESEARCH_FILTERS]),
+    ["ids", "Alle Kennungen", IDENTIFIER_FILTERS],
     ...optional(catalog.hints.size > 0, ["hints", "Albumangaben", { many: "Mehrere Albumangaben" }]),
     ...optional(catalog.kinds.size > 0, ["kind", "Alle Inhalte", KIND_NAMES]),
     ...optional(Object.keys(playlists).length > 0, ["playlist", "Alle Playlists", playlists]),
@@ -75,13 +78,47 @@ export function filterControls(catalog: Catalog, params: Params) {
 
 function searchText(t: Track, catalog: Catalog) {
   const r = catalog.research.get(t.id);
-  return [t.artist, t.title, t.album, t.album_artist, t.path, t.recording_mbid, r?.canonical_title, r?.artist_credit].join(" ");
+  return [
+    t.artist,
+    t.title,
+    t.album,
+    t.album_artist,
+    t.path,
+    t.recording_mbid,
+    r?.recording_mbid,
+    r?.canonical_title,
+    r?.artist_credit,
+    ...(catalog.isrcs.get(t.id) ?? []),
+  ].join(" ");
 }
 
 function fileMatches(t: Track, file: string | undefined) {
   if (!file) return true;
   if (file === "missing") return !t.present;
   return t.present && (file === "local" || file === t.format || (file === "videos" && !!t.is_video));
+}
+
+/** MusicBrainz recording of a track: the research result, else the file tag. */
+export const recordingMbid = (t: Track, catalog: Catalog) =>
+  catalog.research.get(t.id)?.recording_mbid ?? t.recording_mbid;
+
+/** The track's own TIDAL check, an available link first. Album links do not count. */
+export const tidalLink = (t: Track, catalog: Catalog) => {
+  const links = catalog.research.get(t.id)?.links.filter((l) => l.provider === "TIDAL") ?? [];
+  return links.find((l) => l.status === "available") ?? links[0];
+};
+
+export const onTidal = (t: Track, catalog: Catalog) => tidalLink(t, catalog)?.status === "available";
+
+function identifiersMatch(t: Track, catalog: Catalog, filter: string | undefined) {
+  if (!filter) return true;
+  const [negated, key] = filter.startsWith("no-") ? [true, filter.slice(3)] : [false, filter];
+  const present = {
+    tidal: () => onTidal(t, catalog),
+    mbid: () => !!recordingMbid(t, catalog),
+    isrc: () => !!catalog.isrcs.get(t.id)?.length,
+  }[key as Exclude<IdentifierFilter, `no-${string}`>]();
+  return present !== negated;
 }
 
 const SORT_COLUMNS = { duration: "duration_seconds", bitrate: "bitrate_bps", size: "size_bytes" } as const;
@@ -108,6 +145,7 @@ export function listTracks(catalog: Catalog, page: Page, filters: Params): Liste
     if (filters.original && (!t.present || t.original !== filters.original)) return false;
     if (filters.quality && (!t.present || qualityKey(t) !== filters.quality)) return false;
     if (!fileMatches(t, filters.file)) return false;
+    if (!identifiersMatch(t, catalog, filters.ids)) return false;
     return !q || fold(searchText(t, catalog)).includes(q);
   });
   const column = SORT_COLUMNS[filters.sort as keyof typeof SORT_COLUMNS];

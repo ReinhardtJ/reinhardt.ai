@@ -11,7 +11,7 @@ export const musicBrainz = {
 };
 
 export function linkLabel(link: ResourceLink, prefix = "") {
-  const note = link.status === "uncertain" ? " · Region ungeprüft" : "";
+  const note = link.status === "uncertain" ? (link.country ? " · unsicher" : " · Region ungeprüft") : "";
   return prefix + link.provider + " · " + LINK_KINDS[link.kind] + note;
 }
 
