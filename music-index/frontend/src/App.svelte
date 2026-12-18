@@ -29,7 +29,7 @@
     {:else if app.page === "alben"}
       <AlbumsPage catalog={app.catalog} />
     {:else}
-      <LibraryPage catalog={app.catalog} page={app.page} />
+      <LibraryPage catalog={app.catalog} />
     {/if}
   {/if}
   <Footer />

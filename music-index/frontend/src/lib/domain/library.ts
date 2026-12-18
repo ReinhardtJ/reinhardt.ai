@@ -3,9 +3,8 @@ import type { Track } from "../api/types";
 import type { Catalog } from "./catalog";
 import { compareText, fold, kbps } from "./format";
 import { qualityKey } from "./quality";
-import type { Page, Params } from "./routing";
+import type { Params } from "./routing";
 import {
-  CORE_TAGS,
   GAPS,
   gap,
   IDENTIFIER_FILTERS,
@@ -13,7 +12,6 @@ import {
   KIND_NAMES,
   ORIGIN_LABELS,
   RESEARCH_FILTERS,
-  tagName,
 } from "./vocabulary";
 
 /** A library row. In a playlist view the same track can appear at several positions. */
@@ -126,8 +124,8 @@ function identifiersMatch(t: Track, catalog: Catalog, filter: string | undefined
 
 const SORT_COLUMNS = { duration: "duration_seconds", bitrate: "bitrate_bps", size: "size_bytes" } as const;
 
-/** Rows of the library or review list, with filters already validated by `filterControls`. */
-export function listTracks(catalog: Catalog, page: Page, filters: Params): ListedTrack[] {
+/** Library rows, with filters already validated by `filterControls`. */
+export function listTracks(catalog: Catalog, filters: Params): ListedTrack[] {
   const q = fold((filters.q ?? "").trim());
   const source: ListedTrack[] = filters.playlist
     ? catalog.tracks.flatMap((t) =>
@@ -144,7 +142,6 @@ export function listTracks(catalog: Catalog, page: Page, filters: Params): Liste
     if (filters.kind && catalog.kinds.get(t.id) !== filters.kind) return false;
     if (filters.research && (!research || (filters.research !== "all" && research.outcome !== filters.research)))
       return false;
-    if (page === "pruefliste" && !t.review) return false;
     if (missing && (!t.present || !missing.isMissing(t))) return false;
     if (filters.original && (!t.present || t.original !== filters.original)) return false;
     if (filters.quality && (!t.present || qualityKey(t) !== filters.quality)) return false;
@@ -162,13 +159,6 @@ export function listTracks(catalog: Catalog, page: Page, filters: Params): Liste
         : Number(!a.artist) - Number(!b.artist) || compareText(a.artist || "", b.artist || "");
     return order || compareText(a.display_title, b.display_title);
   });
-}
-
-/** Why a track is on the review list. */
-export function reviewIssue(t: Track) {
-  if (t.error) return "Lesefehler";
-  if (t.placeholders.length) return "Platzhalter: " + t.placeholders.map(tagName).join(", ");
-  return "Fehlt: " + t.missing_tags.filter((k) => (CORE_TAGS as string[]).includes(k)).map(tagName).join(", ");
 }
 
 export const audioLabel = (t: Track) =>

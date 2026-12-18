@@ -1,38 +1,34 @@
-<!-- Library and review list: filters, column header and one row per track. -->
+<!-- Library: filters, column header and one row per track. -->
 <script lang="ts">
   import type { Catalog } from "../../domain/catalog";
   import { formatNumber } from "../../domain/format";
   import { filterControls, listTracks } from "../../domain/library";
-  import { PAGE_NAMES, type Page } from "../../domain/routing";
-  import { useApp } from "../../state/app.svelte";
+    import { useApp } from "../../state/app.svelte";
   import LinkButton from "../common/LinkButton.svelte";
   import PageHeading from "../common/PageHeading.svelte";
   import FilterBar from "./FilterBar.svelte";
   import TrackRow from "./TrackRow.svelte";
   import TrackColumns from "./TrackColumns.svelte";
 
-  let { catalog, page }: { catalog: Catalog; page: Page } = $props();
+  let { catalog }: { catalog: Catalog } = $props();
   const app = useApp();
 
   const filtering = $derived(filterControls(catalog, app.params));
-  const rows = $derived(listTracks(catalog, page, filtering.filters));
+  const rows = $derived(listTracks(catalog, filtering.filters));
 </script>
 
 <section>
-  <PageHeading title={PAGE_NAMES[page]}>
+  <PageHeading title="Bibliothek">
     <div class="flex items-center gap-4">
       {#if filtering.active}
-        <LinkButton onclick={() => app.go(page)}>Zurücksetzen</LinkButton>
+        <LinkButton onclick={() => app.go("bibliothek")}>Zurücksetzen</LinkButton>
       {/if}
       <span class="text-zinc-400" role="status">{formatNumber(rows.length)} Titel</span>
     </div>
   </PageHeading>
-  {#if page === "pruefliste"}
-    <p class="mt-2.5 text-zinc-400">Fehlende Titel, Interpreten oder Alben, Platzhalter und Lesefehler.</p>
-  {/if}
   <FilterBar
     controls={filtering.controls}
-    onchange={(key, value) => app.go(page, { ...filtering.filters, [key]: value })}
+    onchange={(key, value) => app.go("bibliothek", { ...filtering.filters, [key]: value })}
   />
   <TrackColumns />
   <div>

@@ -106,7 +106,7 @@ def create_app(database: Path, music: Path, tailnet_host: str = "", ui: Path = U
 
     def library(request):
         with closing(reader(database)) as db:
-            rows = [dict(t, review=catalog.needs_review(t)) for t in catalog.library(db)]
+            rows = list(catalog.library(db))
             return JSONResponse(
                 {"tracks": rows, "modified": database.stat().st_mtime, **enrichment.collection(db)},
                 headers=HEADERS,

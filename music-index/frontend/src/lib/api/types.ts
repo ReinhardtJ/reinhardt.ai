@@ -59,7 +59,6 @@ export interface Track {
   placeholders: TagKey[];
   display_title: string;
   format: string | null;
-  review: boolean;
 }
 
 export type LinkKind = "purchase" | "free" | "stream" | "name_your_price";
@@ -162,7 +161,7 @@ export interface LibraryResponse {
 }
 
 /** `GET /api/tracks/{id}`: the library row plus all present paths and raw embedded tags. */
-export interface TrackDetail extends Omit<Track, "playlists" | "placeholders" | "review"> {
+export interface TrackDetail extends Omit<Track, "playlists" | "placeholders"> {
   paths: string[];
   tags: Record<string, unknown>;
 }

@@ -93,7 +93,7 @@ The UI is a Svelte 5 app with TypeScript, Tailwind CSS, axios and Lucide icons. 
 - `lib/components` – small components per page (overview, library, albums, drawer)
 
 Pages: overview, library with filters (research status, identifiers such as TIDAL/MusicBrainz/ISRC,
-content kind, playlist, tags, provenance, files, audio quality), albums, review list, and a detail drawer
+content kind, playlist, tags, provenance, files, audio quality), albums, and a detail drawer
 per track and album. Routing uses the URL hash, so filtered views can be bookmarked.
 
 | Endpoint | Content |

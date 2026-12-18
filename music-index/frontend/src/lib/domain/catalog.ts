@@ -40,7 +40,6 @@ export interface Catalog {
   /** One cover per album among local tracks, in a stable shuffled order. */
   covers: Track[];
   quality: QualityBucket[];
-  reviewCount: number;
   modified: number;
 }
 
@@ -105,7 +104,6 @@ export function buildCatalog(data: LibraryResponse): Catalog {
     albumTypes: [...new Set(albums.flatMap((a) => a.types))].sort(),
     covers: uniqueCovers(local),
     quality: qualityBuckets(local),
-    reviewCount: tracks.filter((t) => t.review).length,
     modified: data.modified,
   };
 }

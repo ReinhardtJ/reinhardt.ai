@@ -2,7 +2,7 @@
   import { ChevronRight } from "@lucide/svelte";
   import { trackCover } from "../../domain/covers";
   import { display, formatDuration } from "../../domain/format";
-  import { audioLabel, reviewIssue, type ListedTrack } from "../../domain/library";
+  import { audioLabel, type ListedTrack } from "../../domain/library";
   import { originLabel } from "../../domain/vocabulary";
   import { useApp } from "../../state/app.svelte";
   import Art from "../common/Art.svelte";
@@ -27,10 +27,7 @@
       <b class="block truncate font-semibold group-hover:text-lime-300"
         >{position + track.display_title}</b
       >
-      <small
-        class={["mt-0.5 block truncate text-xs", track.review ? "text-orange-300" : "text-zinc-400"]}
-        >{track.review ? reviewIssue(track) : subtitle}</small
-      >
+      <small class="mt-0.5 block truncate text-xs text-zinc-400">{subtitle}</small>
     </span>
   </span>
   <span class={col.album}>{display(track.album)}</span>

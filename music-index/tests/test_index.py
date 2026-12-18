@@ -260,7 +260,7 @@ def test_web_is_read_only(root, db, tmp_path):
         for method in ["POST", "DELETE", "PATCH", "PUT"]:
             assert client.request(method, "/api/tracks/1").status_code == 405
         (row,) = client.get("/api/library").json()["tracks"]
-        assert row["present"] and row["review"] is False
+        assert row["present"] and "review" not in row
         assert client.get("/api/tracks/1").json()["tags"]["TIT2"] == ["Überall"]
         assert client.get("/api/tracks/999").status_code == 404
         assert client.get("/api/covers/" + row["sha256"]).status_code == 404

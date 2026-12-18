@@ -51,7 +51,7 @@ describe("acquisition", () => {
     const catalog = fixture();
     const ids = (supply: string) => {
       const { filters } = filterControls(catalog, { supply, kind: "song" });
-      return listTracks(catalog, "bibliothek", filters).map(t => t.id);
+      return listTracks(catalog, filters).map(t => t.id);
     };
     expect(ids("available")).toEqual([1, 2]);
     expect(ids("album")).toEqual([2]);
