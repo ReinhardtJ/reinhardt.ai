@@ -14,7 +14,7 @@ export const ALBUM_SOURCES: [string, string][] = [
 ];
 
 const hasStream = (links: ResourceLink[]) => links.some((l) => l.provider === "TIDAL" && l.url);
-const hasOffer = (links: ResourceLink[]) => links.some((l) => l.kind !== "stream" && l.url);
+const hasOffer = (links: ResourceLink[]) => links.some((l) => l.kind !== "stream" && l.status === "available" && l.url);
 
 export function filterAlbums(albums: readonly AlbumView[], { type, source, query }: AlbumFilters) {
   const q = fold(query.trim());

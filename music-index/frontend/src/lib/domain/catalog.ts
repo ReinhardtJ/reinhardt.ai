@@ -2,6 +2,7 @@ import type {
   Album,
   ContentKind,
   LibraryResponse,
+  OfferCheck,
   Research,
   ResourceLink,
   Track,
@@ -21,6 +22,8 @@ export interface AlbumView extends Album {
 
 /** The library response, indexed once per load. */
 export interface Catalog {
+  unassignedLinks: Map<number, ResourceLink[]>;
+  offerChecks: Record<string, OfferCheck[]>;
   tracks: Track[];
   local: Track[];
   byId: Map<number, Track>;
@@ -82,6 +85,8 @@ export function buildCatalog(data: LibraryResponse): Catalog {
     local,
     byId,
     research: byTrackId(data.research),
+    unassignedLinks: byTrackId(data.unassigned_links),
+    offerChecks: data.offer_checks ?? {},
     kinds: byTrackId(data.kinds),
     hints: byTrackId(data.hints),
     isrcs: byTrackId(data.isrcs),

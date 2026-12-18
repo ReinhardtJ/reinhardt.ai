@@ -37,7 +37,7 @@ def test_playlist_import(tmp_path):
         "entries": [track, unavailable, track],
     }
     with closing(connect(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
         assert import_playlist(db, snapshot)["new_tracks"] == 1
         assert import_playlist(db, snapshot)["new_tracks"] == 0
         with pytest.raises(ValueError):

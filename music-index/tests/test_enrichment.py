@@ -93,7 +93,7 @@ def test_preview_migration_and_reimport(legacy, monkeypatch, tmp_path):
     for _ in range(2):
         assert runner.invoke(app, [*args, "--apply"]).exit_code == 0
     with closing(connect(legacy)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
         assert db.execute("select count(*) from tracks").fetchone()[0] == 2
         assert (
             db.execute("select count(*) from track_identifiers where scheme='isrc'").fetchone()[0]

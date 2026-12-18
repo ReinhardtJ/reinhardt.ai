@@ -11,6 +11,7 @@
   import Fields from "./Fields.svelte";
   import Intro from "./Intro.svelte";
   import ResourceLinks from "./ResourceLinks.svelte";
+  import Offers from "./Offers.svelte";
 
   let { album }: { album: AlbumView } = $props();
   const app = useApp();
@@ -24,6 +25,7 @@
 
 <Intro src={albumCover(album)} album title={album.title} lines={[album.artist, albumSubtitle(album)]} />
 <Fields data={counts} />
+<Offers editions={album.editions} />
 {#if album.group_mbid}
   <ExternalLink label="MusicBrainz" url={musicBrainz.releaseGroup(album.group_mbid)} />
 {/if}

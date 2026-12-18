@@ -255,6 +255,24 @@ def enrich(snapshot: Path | None = None, apply: bool = typer.Option(False, "--ap
                 prepare(db)
             emit({"applied": apply, **report(db)})
 
+    _preview_or_apply(run, apply)
+
+
+@app.command()
+def offers(snapshot: Path, apply: bool = typer.Option(False, "--apply")):
+    """Preview a reviewed purchase/download snapshot. Use --apply to commit."""
+    from .offers import apply_offers
+
+    def run(db):
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            counts = apply_offers(db, json.loads(snapshot.read_text(encoding="utf-8")))
+        emit({"applied": apply, **counts})
+
+    _preview_or_apply(run, apply)
+
+
+def _preview_or_apply(run, apply):
     try:
         if apply:
             with database() as db:

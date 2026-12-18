@@ -219,4 +219,48 @@ CREATE VIEW IF NOT EXISTS album_hints AS
     SELECT id AS track_id, album, 'index' AS source FROM tracks WHERE length(trim(album))>0
     UNION ALL SELECT track_id,album,platform FROM external_tracks WHERE length(trim(album))>0
     UNION ALL SELECT track_id,album,sha256 FROM files WHERE length(trim(album))>0;
-PRAGMA user_version = 4;
+
+-- Prices are in the minor unit of the quoted currency, never floats.
+CREATE TABLE IF NOT EXISTS offer_details (
+    link_id INTEGER PRIMARY KEY REFERENCES resource_links(id) ON DELETE CASCADE,
+    delivery TEXT NOT NULL CHECK(delivery IN ('digital','physical')),
+    price_type TEXT NOT NULL CHECK(price_type IN ('fixed','minimum','free','variable','unknown')),
+    price_minor INTEGER CHECK(typeof(price_minor)='integer' AND price_minor>=0 OR price_minor IS NULL),
+    currency TEXT CHECK(currency GLOB '[A-Z][A-Z][A-Z]'),
+    confidence TEXT NOT NULL CHECK(confidence IN ('confirmed','probable')),
+    notes TEXT,
+    CHECK((price_type IN ('fixed','minimum') AND price_minor IS NOT NULL AND currency IS NOT NULL)
+       OR (price_type='free' AND price_minor IS 0)
+       OR (price_type IN ('variable','unknown') AND price_minor IS NULL))
+);
+CREATE TABLE IF NOT EXISTS offer_formats (
+    link_id INTEGER NOT NULL REFERENCES offer_details(link_id) ON DELETE CASCADE,
+    format TEXT NOT NULL CHECK(length(trim(format))>0),
+    lossless INTEGER CHECK(lossless IN (0,1)),
+    bit_depth INTEGER CHECK(bit_depth>0),
+    sample_rate_hz INTEGER CHECK(sample_rate_hz>0),
+    PRIMARY KEY(link_id,format)
+);
+-- Only explicitly checked recordings inherit an album offer.
+CREATE TABLE IF NOT EXISTS offer_tracks (
+    link_id INTEGER NOT NULL REFERENCES offer_details(link_id) ON DELETE CASCADE,
+    track_id INTEGER NOT NULL REFERENCES tracks(id),
+    PRIMARY KEY(link_id,track_id)
+);
+CREATE TABLE IF NOT EXISTS offer_checks (
+    id INTEGER PRIMARY KEY,
+    track_id INTEGER REFERENCES tracks(id),
+    release_id INTEGER REFERENCES releases(id),
+    provider TEXT NOT NULL,
+    country TEXT,
+    outcome TEXT NOT NULL CHECK(outcome IN ('found','no_match','review','error','rejected')),
+    source TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    checked_at TEXT NOT NULL,
+    batch TEXT NOT NULL,
+    import_key TEXT NOT NULL UNIQUE,
+    CHECK((track_id IS NULL) != (release_id IS NULL))
+);
+CREATE INDEX IF NOT EXISTS checks_track ON offer_checks(track_id,provider);
+CREATE INDEX IF NOT EXISTS checks_release ON offer_checks(release_id,provider);
+PRAGMA user_version = 5;

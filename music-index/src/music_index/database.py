@@ -19,10 +19,10 @@ def connect(path: Path, *, create=False) -> sqlite3.Connection:
         and db.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone()
     ):
         raise ValueError("Refusing to initialize a non-empty database")
-    if version in (1, 2, 3) or (version == 0 and create):
+    if version in (1, 2, 3, 4) or (version == 0 and create):
         schema = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
         with db:
             db.executescript("BEGIN IMMEDIATE;\n" + schema)
-    elif version != 4:
+    elif version != 5:
         raise ValueError(f"Unknown schema version {version}")
     return db

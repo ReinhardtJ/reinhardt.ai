@@ -65,6 +65,7 @@ export interface Track {
 export type LinkKind = "purchase" | "free" | "stream" | "name_your_price";
 
 export interface ResourceLink {
+  offer?: OfferDetails;
   id: number;
   track_id: number | null;
   release_id: number | null;
@@ -148,6 +149,8 @@ export type ContentKind = "song" | "mix";
 
 /** `GET /api/library`. Keyed objects use track ids as keys. Older databases omit `hints` and `isrcs`. */
 export interface LibraryResponse {
+  unassigned_links?: Record<string, ResourceLink[]>;
+  offer_checks?: Record<string, OfferCheck[]>;
   tracks: Track[];
   modified: number;
   albums: Album[];
@@ -162,4 +165,30 @@ export interface LibraryResponse {
 export interface TrackDetail extends Omit<Track, "playlists" | "placeholders" | "review"> {
   paths: string[];
   tags: Record<string, unknown>;
+}
+
+export interface OfferFormat {
+  format: string;
+  lossless: 0 | 1 | null;
+  bit_depth: number | null;
+  sample_rate_hz: number | null;
+}
+
+export interface OfferDetails {
+  delivery: "physical" | "digital";
+  price_type: "fixed" | "minimum" | "free" | "variable" | "unknown";
+  price_minor: number | null;
+  currency: string | null;
+  confidence: "confirmed" | "probable";
+  notes: string | null;
+  formats: OfferFormat[];
+  track_ids: number[];
+}
+
+export interface OfferCheck {
+  provider: string;
+  outcome: "found" | "no_match" | "error" | "review" | "rejected";
+  reason: string;
+  country: string | null;
+  checked_at: string;
 }

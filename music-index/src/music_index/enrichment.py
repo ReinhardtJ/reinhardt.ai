@@ -110,7 +110,10 @@ def move_research(db, keep, drop):
         db.execute("DELETE FROM track_metadata WHERE track_id=?", (meta[1]["track_id"],))
     db.execute("UPDATE track_metadata SET track_id=? WHERE track_id=?", (keep, drop))
     db.execute("UPDATE research SET track_id=? WHERE track_id=?", (keep, drop))
-    for table in ("track_identifiers", "release_tracks", "resource_links"):
+    tables = ["track_identifiers", "release_tracks", "resource_links"]
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 5:
+        tables.extend(["offer_checks", "offer_tracks"])
+    for table in tables:
         if table == "release_tracks":
             db.execute(
                 """UPDATE release_tracks AS k SET verified=1 WHERE k.track_id=? AND EXISTS
@@ -312,10 +315,21 @@ def collection(db):
         albums[row["album_id"]]["editions"].append(edition)
     for row in db.execute("SELECT * FROM release_tracks ORDER BY disc,position,track_id"):
         editions[row["release_id"]]["tracks"].append(dict(row))
+    details, checks = {}, {}
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 5:
+        from .offers import read_offers
+
+        details, checks = read_offers(db)
+    unassigned = defaultdict(list)
     for row in db.execute("SELECT * FROM resource_links ORDER BY provider"):
         target = editions.get(row["release_id"]) or outcomes.get(row["track_id"])
+        link = dict(row)
+        if row["id"] in details:
+            link["offer"] = details[row["id"]]
         if target:
-            target["links"].append(dict(row))
+            target["links"].append(link)
+        elif row["track_id"] is not None:
+            unassigned[row["track_id"]].append(link)
     conflicts = defaultdict(list)
     for row in db.execute("""SELECT track_id,min(album) AS album FROM album_hints
             WHERE track_id IN (SELECT track_id FROM album_hints
@@ -328,6 +342,8 @@ def collection(db):
     ):
         isrcs[track].append(value)
     return {
+        "offer_checks": checks,
+        "unassigned_links": dict(unassigned),
         "isrcs": dict(isrcs),
         "hints": dict(conflicts),
         "albums": list(albums.values()),

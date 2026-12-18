@@ -14,12 +14,14 @@
   import Disclosure from "./Disclosure.svelte";
   import EditionEntry from "./EditionEntry.svelte";
   import ResourceLinks from "./ResourceLinks.svelte";
+  import Offers from "./Offers.svelte";
 
   let { track }: { track: Track } = $props();
   const app = useApp();
 
   const hints = $derived(app.catalog?.hints.get(track.id));
   const research = $derived(app.catalog?.research.get(track.id));
+  const direct = $derived(research?.links ?? app.catalog?.unassignedLinks.get(track.id) ?? []);
   const albums = $derived(app.catalog?.albumsByTrack.get(track.id) ?? []);
   const editions = $derived(editionsWithTrack(albums, track.id));
 </script>
@@ -47,15 +49,16 @@
       />
     {/each}
   {/if}
-  <ResourceLinks links={research.links} />
-  {#if albums.length}
-    <DetailHeading>Album ({albums.length})</DetailHeading>
-    {#each albums as album (album.id)}
-      <EditionEntry title={album.title} caption={albumSubtitle(album)} onclick={() => app.openAlbum(album)}>
-        {#snippet lead()}<Art variant="entry" album src={albumCover(album)} />{/snippet}
-      </EditionEntry>
-    {/each}
-  {/if}
+{/if}
+<ResourceLinks links={direct} />
+<Offers {direct} editions={editions.map(e => e.edition)} trackId={track.id} />
+{#if albums.length}
+  <DetailHeading>Album ({albums.length})</DetailHeading>
+  {#each albums as album (album.id)}
+    <EditionEntry title={album.title} caption={albumSubtitle(album)} onclick={() => app.openAlbum(album)}>
+      {#snippet lead()}<Art variant="entry" album src={albumCover(album)} />{/snippet}
+    </EditionEntry>
+  {/each}
   {#if editions.length}
     <DetailHeading>Ausgaben ({editions.length})</DetailHeading>
     {#each editions as { album, edition } (edition.id)}
