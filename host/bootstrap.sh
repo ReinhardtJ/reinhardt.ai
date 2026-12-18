@@ -53,6 +53,7 @@ if tailscale status >/dev/null 2>&1; then
   tailscale serve --bg --https=6001 http://127.0.0.1:6001   # Coolify realtime (browser uses host:6001 when the URL has a port)
   tailscale serve --bg --https=6002 http://127.0.0.1:6002   # Coolify terminal
   tailscale serve --bg --https=9898 http://127.0.0.1:9898   # Backrest
+  tailscale serve --bg --https=8765 http://127.0.0.1:8765   # Music Index
 else
   echo "   tailscale not logged in, skipping (run 'tailscale up' and re-run this script)"
 fi
