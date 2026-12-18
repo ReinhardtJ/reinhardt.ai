@@ -48,3 +48,16 @@ export function researchSummary(research: Iterable<Research>) {
   const matched = items.filter((r) => r.outcome === "matched").length;
   return matched + " von " + items.length + " recherchierten Titeln zugeordnet →";
 }
+
+export interface TrackEdition {
+  album: AlbumView;
+  edition: Edition;
+}
+
+/** The editions of the given albums on which a track appears. */
+export const editionsWithTrack = (albums: readonly AlbumView[], trackId: number): TrackEdition[] =>
+  albums.flatMap((album) =>
+    album.editions
+      .filter((e) => e.tracks.some((r) => r.track_id === trackId))
+      .map((edition) => ({ album, edition })),
+  );

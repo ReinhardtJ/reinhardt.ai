@@ -1,6 +1,7 @@
 <!-- Album hints, research outcome with MusicBrainz links, and the releases of a track. -->
 <script lang="ts">
   import type { Track } from "../../api/types";
+  import { albumSubtitle, editionCaption, editionsWithTrack } from "../../domain/albums";
   import { albumCover } from "../../domain/covers";
   import { formatDuration } from "../../domain/format";
   import { musicBrainz } from "../../domain/links";
@@ -20,6 +21,7 @@
   const hints = $derived(app.catalog?.hints.get(track.id));
   const research = $derived(app.catalog?.research.get(track.id));
   const albums = $derived(app.catalog?.albumsByTrack.get(track.id) ?? []);
+  const editions = $derived(editionsWithTrack(albums, track.id));
 </script>
 
 {#if hints}
@@ -30,7 +32,7 @@
   </Disclosure>
 {/if}
 {#if research}
-  <DetailHeading>Recherche · {RESEARCH_STATES[research.outcome]}</DetailHeading>
+  <DetailHeading value={RESEARCH_STATES[research.outcome]}>Recherche</DetailHeading>
   <DetailText>{research.cohort} · {research.reason}</DetailText>
   {#if research.recording_mbid}
     <ExternalLink
@@ -47,14 +49,20 @@
   {/if}
   <ResourceLinks links={research.links} />
   {#if albums.length}
-    <DetailHeading>Veröffentlichungen</DetailHeading>
-  {/if}
-  {#each albums as album (album.id)}
-    <EditionEntry title={album.title} onclick={() => app.openAlbum(album)}>
-      {#snippet lead()}<Art variant="entry" album src={albumCover(album)} />{/snippet}
-    </EditionEntry>
-    {#each album.editions.filter((e) => e.tracks.some((r) => r.track_id === track.id)) as edition (edition.id)}
-      <ResourceLinks links={edition.links} prefix="Album · " />
+    <DetailHeading>Album ({albums.length})</DetailHeading>
+    {#each albums as album (album.id)}
+      <EditionEntry title={album.title} caption={albumSubtitle(album)} onclick={() => app.openAlbum(album)}>
+        {#snippet lead()}<Art variant="entry" album src={albumCover(album)} />{/snippet}
+      </EditionEntry>
     {/each}
-  {/each}
+  {/if}
+  {#if editions.length}
+    <DetailHeading>Ausgaben ({editions.length})</DetailHeading>
+    {#each editions as { album, edition } (edition.id)}
+      <EditionEntry title={edition.title} caption={editionCaption(edition)} onclick={() => app.openAlbum(album)}>
+        {#snippet lead()}<Art variant="entry" album src={albumCover(album)} />{/snippet}
+      </EditionEntry>
+      <ResourceLinks links={edition.links} />
+    {/each}
+  {/if}
 {/if}
