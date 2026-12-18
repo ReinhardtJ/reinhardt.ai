@@ -12,8 +12,9 @@ Everything except secrets is declared in this repo; Coolify only points at it.
 | Immich | `immich/` | https://immich.reinhardt.ai | photo library, pinned release, see compose header for upgrades |
 | Navidrome | `navidrome/` | https://navidrome.reinhardt.ai | music server |
 | Backrest | `backrest/` | tailnet only (`:9898`) | restic backups of `/srv/data` and `/data/coolify` to an SFTP Storage Box |
+| Music Index | `music-index/` | tailnet only (`:8765`) | read-only catalog of the music collection (Python, SQLite, Svelte), see [its README](music-index/README.md) |
 
-Management UIs (Coolify dashboard, Backrest) are never public: they listen on `127.0.0.1` and are published
+Management and private UIs (Coolify dashboard, Backrest, Music Index) are never public: they listen on `127.0.0.1` and are published
 into the tailnet with `tailscale serve`.
 
 `archive/` holds retired stacks (AFFiNE, Khoj) for reference. They are not deployed.
@@ -51,6 +52,7 @@ into the tailnet with `tailscale serve`.
 |---|---|
 | Coolify: immich | `DB_PASSWORD` (letters and digits only) |
 | Coolify: navidrome | `LASTFM_APIKEY`, `LASTFM_SECRET` |
+| Coolify: music-index | `MUSIC_UI_HOST` (not secret: the host's tailnet DNS name) |
 | Coolify | admin login, `/data/coolify/source/.env` (contains `APP_KEY`) |
 | Backrest | UI login, restic repository password, Telegram bot token |
 | Host | Storage Box SSH key |

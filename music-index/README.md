@@ -1,0 +1,139 @@
+# Music Index
+
+A read-only catalog of a personal music collection. It brings local audio files and playlists from
+YouTube Music, SoundCloud and Spotify together in one SQLite database, identifies the recordings
+(MusicBrainz, Deezer), groups them into albums and editions, and records where an original can be
+streamed or bought. The long-term goal is to replace rips with purchased originals, one album at a time.
+
+## Principles
+
+- **Audio files are never modified.** The scanner reads tags and audio properties only and does not follow symlinks.
+- **The web UI is read-only.** It serves the catalog and cover thumbnails, never audio or arbitrary files.
+  All changes go through the CLI.
+- **Manual decisions are final.** Reviewed research is stored with `manual=1`; later imports refuse to
+  overwrite it instead of silently replacing it.
+- **No automatic merges.** Tracks are merged only on explicit request (`music merge`).
+  Remixes, edits, live recordings and extended mixes stay separate, and `music separate` marks pairs
+  that only look alike.
+- **Provenance is never guessed.** Codec, bitrate or tags alone never mark a file as a purchased original.
+
+## Layout
+
+```
+src/music_index/      Python package
+  cli.py              Typer CLI (`music …`)
+  scanner.py          inventory of one directory tree
+  metadata.py         embedded tags via mutagen
+  playlists.py        import of ordered playlist snapshots
+  catalog.py          queries, merge/separate, provenance
+  enrichment.py       classification, identifiers, reviewed research imports
+  offers.py           reviewed purchase and download snapshots
+  exchange.py         public ECB exchange rates for price display
+  web.py              Starlette app: JSON API, thumbnails, built UI
+  schema.sql          SQLite schema (migrated in place, see `database.py`)
+frontend/             Svelte UI, built into src/music_index/ui
+tests/                pytest suite
+```
+
+### Data model
+
+| Table | Content |
+|---|---|
+| `tracks` | one entry per recording, with title, artist, album and free-form `notes` |
+| `files`, `paths`, `tags` | local files (by SHA-256), their paths and raw tags |
+| `playlists`, `playlist_entries`, `external_tracks` | imported playlists in order, and the platform entries behind them |
+| `separate_tracks` | pairs confirmed as different recordings |
+| `track_metadata` | content kind (song, DJ mix, radio show, …), canonical title, version, genre |
+| `track_identifiers` | MusicBrainz recording, ISRC, Deezer ID and `based_on` (the original behind a cover, remix or Nightcore upload) |
+| `research` | identification history per track: source, outcome, candidates, reason, manual flag |
+| `albums`, `releases`, `release_tracks` | album groups, their editions and the tracks on them |
+| `resource_links` | streaming, purchase and free-download links per track or edition, with status, country and check date |
+| `offer_*` | details of reviewed purchase offers (formats, prices, covered tracks) |
+
+## Configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DATABASE_PATH` | `~/Navidrome/index/music.db` | SQLite database. Album covers are read from `covers/` next to it. |
+| `MUSIC_PATH` | `~/Navidrome/music` | music directory, mounted read-only |
+| `MUSIC_UI_BIND` | `127.0.0.1` | bind address of `music ui` |
+| `MUSIC_UI_HOST` | – | exact tailnet DNS name (`*.ts.net`); required when binding to anything but localhost |
+
+The defaults point at a local development setup. Always set `DATABASE_PATH` explicitly when working
+on a server database.
+
+## CLI
+
+```sh
+uv sync
+export DATABASE_PATH=/path/to/music.db MUSIC_PATH=/path/to/music
+
+uv run music scan                          # inventory MUSIC_PATH, commits only a complete scan
+uv run music stats                         # availability, quality and missing tags as JSON
+uv run music search "artist or title"
+uv run music show 42                       # one track with tags and paths
+uv run music duplicates                    # exact copies and possible matches, never merged automatically
+uv run music import-playlist snapshot.json # one complete playlist, replaces its previous order
+uv run music merge 42 43                   # move files, platform entries and notes from 43 into 42
+uv run music separate 42 43                # mark as different recordings
+uv run music mark-original 42 --status yes --purchased-on 2026-01-31
+uv run music enrich                        # classify and collect identifiers, preview by default
+uv run music ui                            # dashboard on http://127.0.0.1:8765
+```
+
+Commands that change data preview first where possible; see `music <command> --help`.
+
+## Web UI and API
+
+The UI is a Svelte 5 app with TypeScript, Tailwind CSS, axios and Lucide icons. It is organized in layers:
+
+- `lib/api` – typed axios client and the API response types
+- `lib/domain` – pure functions: filters, sorting, formatting, vocabulary
+- `lib/state` – rune-based state classes (app and routing, library, drawer)
+- `lib/components` – small components per page (overview, library, albums, drawer)
+
+Pages: overview, library with filters (research status, identifiers such as TIDAL/MusicBrainz/ISRC,
+content kind, playlist, tags, provenance, files, audio quality), albums, review list, and a detail drawer
+per track and album. Routing uses the URL hash, so filtered views can be bookmarked.
+
+| Endpoint | Content |
+|---|---|
+| `GET /health` | health check used by the container |
+| `GET /api/library` | all tracks with research, albums, editions, links, content kinds and ISRCs |
+| `GET /api/tracks/{id}` | one track with all paths and raw tags |
+| `GET /api/covers/{digest}` | embedded cover thumbnail of a file |
+| `GET /api/album-covers/{group}` | cached album cover by MusicBrainz release group |
+| `GET /api/exchange-rates` | ECB reference rates for price display |
+
+## Development
+
+```sh
+uv sync                                  # Python environment with dev tools
+uv run pytest                            # backend tests
+uv run ruff check src tests
+
+cd frontend
+npm ci
+npm run dev                              # Vite dev server, proxies /api to 127.0.0.1:8765
+npm run check                            # svelte-check and TypeScript
+npm test                                 # Vitest
+npm run build                            # writes the bundle to ../src/music_index/ui
+```
+
+Run `music ui` with a copy of a database next to `npm run dev` to work on the UI.
+Frontend tests are added as regression tests for bugs that were found.
+
+## Deployment
+
+The `Dockerfile` builds the frontend in a Node stage and the Python package with uv, then runs
+`music ui` as an unprivileged user. `docker-compose.yaml` is deployed as a Coolify *Docker Compose*
+resource with base directory `/music-index`:
+
+- read-only container, all capabilities dropped, `no-new-privileges`
+- music directory and database directory mounted read-only
+- bound to `127.0.0.1:8765` and published into the tailnet with `tailscale serve --https=8765`; no public route
+- set `MUSIC_UI_HOST` to the host's tailnet DNS name in Coolify
+
+Database changes (scans, imports, research) run on the host with the CLI against the database
+under `/srv/data/music-index`. The container only reads it. Back up the database before migrations
+or bulk imports.
