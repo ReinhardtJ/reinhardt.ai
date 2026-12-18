@@ -1,3 +1,4 @@
+import { matchesSupply } from "./acquisition";
 import type { Edition, Research, ResourceLink } from "../api/types";
 import type { AlbumView } from "./catalog";
 import { fold, plural } from "./format";
@@ -5,23 +6,25 @@ import { fold, plural } from "./format";
 export interface AlbumFilters {
   type: string;
   source: string;
+  supply?: string;
+  provider?: string;
   query: string;
 }
 
 export const ALBUM_SOURCES: [string, string][] = [
-  ["offers", "Mit Albumangebot"],
+  ["no-stream", "Ohne TIDAL-Albumlink"],
   ["stream", "Mit TIDAL-Albumlink"],
 ];
 
 const hasStream = (links: ResourceLink[]) => links.some((l) => l.provider === "TIDAL" && l.url);
-const hasOffer = (links: ResourceLink[]) => links.some((l) => l.kind !== "stream" && l.status === "available" && l.url);
 
-export function filterAlbums(albums: readonly AlbumView[], { type, source, query }: AlbumFilters) {
+export function filterAlbums(albums: readonly AlbumView[], { type, source, supply, provider, query }: AlbumFilters) {
   const q = fold(query.trim());
   return albums.filter((a) => {
     if (type && !a.types.includes(type)) return false;
     if (source === "stream" && !hasStream(a.links)) return false;
-    if (source === "offers" && !hasOffer(a.links)) return false;
+    if (source === "no-stream" && hasStream(a.links)) return false;
+    if (!matchesSupply(a.acquisition, supply, provider)) return false;
     const text = [a.title, a.artist, ...a.editions.map((e) => e.title), ...a.members.flatMap((t) => [t.artist, t.display_title])];
     return fold(text.join(" ")).includes(q);
   });

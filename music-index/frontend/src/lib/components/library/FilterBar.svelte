@@ -12,7 +12,7 @@
   } = $props();
 </script>
 
-<div class="my-4 grid grid-cols-2 gap-2 sm:my-6 sm:grid-cols-3 sm:gap-2.5 lg:grid-cols-5">
+<div class="my-4 grid grid-cols-2 gap-2 sm:my-6 sm:grid-cols-3 sm:gap-2.5 lg:grid-cols-4 xl:grid-cols-6">
   {#each controls as control (control.key)}
     <Select
       label={control.title}

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Catalog } from "../../domain/catalog";
+  import AcquisitionPanel from "./AcquisitionPanel.svelte";
   import AvailabilityPanel from "./AvailabilityPanel.svelte";
   import CoveragePanel from "./CoveragePanel.svelte";
   import Hero from "./Hero.svelte";
@@ -14,6 +15,7 @@
   <div
     class="mt-4 grid grid-cols-1 gap-3 sm:mt-5 sm:grid-cols-2 lg:grid-cols-3 xl:gap-4"
   >
+    <AcquisitionPanel {catalog} />
     <AvailabilityPanel {catalog} />
     <CoveragePanel {catalog} />
     <QualityPanel {catalog} />

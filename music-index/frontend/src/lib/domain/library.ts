@@ -1,3 +1,4 @@
+import { matchesSupply, providers, trackFilters } from "./acquisition";
 import type { Track } from "../api/types";
 import type { Catalog } from "./catalog";
 import { compareText, fold, kbps } from "./format";
@@ -45,6 +46,8 @@ export function filterControls(catalog: Catalog, params: Params) {
   const optional = (present: boolean, definition: Definition) => (present ? [definition] : []);
   const definitions: Definition[] = [
     ...optional(catalog.research.size > 0, ["research", "Recherche", RESEARCH_FILTERS]),
+    ["supply", "Beschaffbarkeit", trackFilters],
+    ["provider", "Alle Anbieter", Object.fromEntries(providers(catalog.acquisition.values()))],
     ["ids", "Alle Kennungen", IDENTIFIER_FILTERS],
     ...optional(catalog.hints.size > 0, ["hints", "Albumangaben", { many: "Mehrere Albumangaben" }]),
     ...optional(catalog.kinds.size > 0, ["kind", "Alle Inhalte", KIND_NAMES]),
@@ -136,6 +139,7 @@ export function listTracks(catalog: Catalog, page: Page, filters: Params): Liste
   const missing = filters.tag ? gap(filters.tag) : undefined;
   const rows = source.filter((t) => {
     const research = catalog.research.get(t.id);
+    if (!matchesSupply(catalog.acquisition.get(t.id)!, filters.supply, filters.provider)) return false;
     if (filters.hints && !catalog.hints.has(t.id)) return false;
     if (filters.kind && catalog.kinds.get(t.id) !== filters.kind) return false;
     if (filters.research && (!research || (filters.research !== "all" && research.outcome !== filters.research)))

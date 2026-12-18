@@ -1,3 +1,4 @@
+import { acquisition, forTrack, type Acquisition } from "./acquisition";
 import type {
   Album,
   ContentKind,
@@ -12,6 +13,7 @@ import { shuffle } from "./shuffle";
 
 /** An album group with the derived fields the browser needs. */
 export interface AlbumView extends Album {
+  acquisition: Acquisition;
   /** Distinct library tracks on any edition. */
   members: Track[];
   year: string | undefined;
@@ -22,6 +24,7 @@ export interface AlbumView extends Album {
 
 /** The library response, indexed once per load. */
 export interface Catalog {
+  acquisition: Map<number, Acquisition>;
   unassignedLinks: Map<number, ResourceLink[]>;
   offerChecks: Record<string, OfferCheck[]>;
   tracks: Track[];
@@ -44,7 +47,8 @@ export interface Catalog {
 const byTrackId = <T>(record: Record<string, T> | undefined) =>
   new Map(Object.entries(record ?? {}).map(([id, value]) => [Number(id), value]));
 
-function albumView(album: Album, byId: Map<number, Track>): AlbumView {
+function albumView(album: Album, byId: Map<number, Track>, checks: Catalog["offerChecks"]): AlbumView {
+  const links = album.editions.flatMap(e => e.links);
   const ids = new Set(album.editions.flatMap((e) => e.tracks.map((r) => r.track_id)));
   return {
     ...album,
@@ -56,7 +60,8 @@ function albumView(album: Album, byId: Map<number, Track>): AlbumView {
         .filter(Boolean)
         .sort()[0],
     types: (album.kind || "Sonstige").split(" / "),
-    links: album.editions.flatMap((e) => e.links),
+    links,
+    acquisition: acquisition(links, album.editions.flatMap(e => checks["r" + e.id] ?? [])),
   };
 }
 
@@ -73,7 +78,8 @@ export function buildCatalog(data: LibraryResponse): Catalog {
   const tracks = data.tracks;
   const local = tracks.filter((t) => t.present);
   const byId = new Map(tracks.map((t) => [t.id, t]));
-  const albums = (data.albums ?? []).map((a) => albumView(a, byId));
+  const checks = data.offer_checks ?? {};
+  const albums = (data.albums ?? []).map((a) => albumView(a, byId, checks));
   const albumsByTrack = new Map<number, AlbumView[]>();
   for (const album of albums) {
     for (const id of new Set(album.editions.flatMap((e) => e.tracks.map((r) => r.track_id)))) {
@@ -86,7 +92,11 @@ export function buildCatalog(data: LibraryResponse): Catalog {
     byId,
     research: byTrackId(data.research),
     unassignedLinks: byTrackId(data.unassigned_links),
-    offerChecks: data.offer_checks ?? {},
+    offerChecks: checks,
+    acquisition: new Map(tracks.map(({ id }) => [id, forTrack(
+      id, data.research[id]?.links ?? data.unassigned_links?.[id] ?? [],
+      albumsByTrack.get(id) ?? [], checks["t" + id],
+    )])),
     kinds: byTrackId(data.kinds),
     hints: byTrackId(data.hints),
     isrcs: byTrackId(data.isrcs),

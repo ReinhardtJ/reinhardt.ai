@@ -19,6 +19,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from . import catalog, enrichment
+from .exchange import ExchangeRates
 
 # Built by the Svelte project in /frontend (npm run build). Hashed bundles live in ui/assets.
 UI = Path(__file__).with_name("ui")
@@ -75,6 +76,11 @@ def create_app(database: Path, music: Path, tailnet_host: str = "", ui: Path = U
     hosts = ["127.0.0.1", "localhost"]
     if tailnet_host:
         hosts.append(tailnet_host)
+
+    rates = ExchangeRates()
+
+    def exchange_rates(request):
+        return JSONResponse(rates.get(), headers=HEADERS)
 
     def health(request):
         try:
@@ -159,6 +165,7 @@ def create_app(database: Path, music: Path, tailnet_host: str = "", ui: Path = U
             Route("/", asset),
             Route("/health", health),
             Route("/api/library", library),
+            Route("/api/exchange-rates", exchange_rates),
             Route("/api/tracks/{id:int}", detail),
             Route("/api/album-covers/{group:uuid}", album_cover),
             Route("/api/covers/{digest}", cover),
