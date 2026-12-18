@@ -268,6 +268,44 @@ def test_web_is_read_only(root, db, tmp_path):
     assert before == (database.read_bytes(), path.read_bytes())
 
 
+def test_web_edits_the_shopping_list(root, db, tmp_path):
+    song(root / "a.wav")
+    song(root / "b.wav", title="Anders")
+    scanner.scan(db, root)
+    db.execute("INSERT INTO albums(id, title, artist) VALUES (7, 'Album', 'Fünf')")
+    db.commit()
+    own = {"Origin": "http://localhost"}
+    with TestClient(
+        web.create_app(tmp_path / "index.db", root), base_url="http://localhost"
+    ) as client:
+
+        def ids(response, status=200):
+            assert response.status_code == status
+            return [(e["track_id"], e["album_id"]) for e in response.json()["items"]]
+
+        add = lambda body, headers=own: client.post("/api/procurement", json=body, headers=headers)
+        assert add({"track_id": 1}, {}).status_code == 403
+        assert add({"track_id": 1}, {"Origin": "https://evil.example"}).status_code == 403
+        assert client.post("/api/procurement", content="{}", headers=own).status_code == 415
+        for body in [{"track_id": "1"}, {"track_id": True}, {"track_id": 1, "album_id": 7}, []]:
+            assert add(body).status_code == 400
+        assert add({"track_id": 99}).status_code == 404
+        ids(add({"track_id": 1}))
+        ids(add({"album_id": 7}))
+        assert ids(add({"track_id": 1})) == [(1, None), (None, 7)]
+        items = client.get("/api/library").json()["procurement"]
+        order = [items[1]["id"], items[0]["id"]]
+        assert (
+            client.put("/api/procurement", json={"ids": order[:1]}, headers=own).status_code == 409
+        )
+        reordered = client.put("/api/procurement", json={"ids": order}, headers=own)
+        assert ids(reordered) == [(None, 7), (1, None)]
+        assert client.delete(f"/api/procurement/{order[0]}").status_code == 403
+        assert ids(client.delete(f"/api/procurement/{order[0]}", headers=own)) == [(1, None)]
+        assert client.delete(f"/api/procurement/{order[0]}", headers=own).status_code == 404
+        assert client.patch("/api/procurement", headers=own).status_code == 405
+
+
 def test_web_thumbnail_and_reload(root, db, tmp_path):
     path = song(root / "a.wav")
     image = BytesIO()
@@ -380,7 +418,10 @@ def test_merge_and_separate(db, root):
     with pytest.raises(ValueError):
         catalog.merge(db, 1, 2)
     catalog.separate(db, 1, 2, undo=True)
+    db.execute("INSERT INTO procurement(track_id, position) VALUES (1, 5), (2, 2), (3, 3)")
     catalog.merge(db, 1, 2)
+    listed = db.execute("SELECT track_id, position FROM procurement ORDER BY position").fetchall()
+    assert [tuple(r) for r in listed] == [(1, 2), (3, 3)]
     (track,) = [t for t in catalog.library(db) if t["id"] == 1]
     assert track["notes"] == "note 1\nnote 2" and len(track["playlists"]) == 2
     assert catalog.separated(db) == {(1, 3)}

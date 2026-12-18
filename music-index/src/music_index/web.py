@@ -1,4 +1,6 @@
-"""Local read-only browser. Serve thumbnails, never audio or arbitrary files."""
+"""Local catalog browser. Serve thumbnails, never audio or arbitrary files.
+
+The only writes are shopping-list edits, accepted from the app's own origin."""
 
 import base64
 import sqlite3
@@ -7,18 +9,20 @@ from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 from threading import BoundedSemaphore
+from urllib.parse import urlsplit
 
 import mutagen
 from mutagen.flac import Picture
 from PIL import Image, ImageOps
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import catalog, enrichment
+from . import catalog, enrichment, procurement
 from .exchange import ExchangeRates
 
 # Built by the Svelte project in /frontend (npm run build). Hashed bundles live in ui/assets.
@@ -38,6 +42,22 @@ def reader(path: Path):
     db.execute("PRAGMA query_only=ON")
     db.execute("BEGIN")
     return db
+
+
+def writer(path: Path):
+    """Short write transaction on an existing, migrated index."""
+    db = sqlite3.connect(path, timeout=5, isolation_level=None)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys=ON")
+    db.execute("BEGIN IMMEDIATE")
+    return db
+
+
+def same_origin(request):
+    """Refuse writes another site could trigger from the owner's browser."""
+    origin = request.headers.get("origin")
+    if not origin or urlsplit(origin).netloc != request.headers.get("host"):
+        raise HTTPException(403)
 
 
 def embedded_image(path):
@@ -69,6 +89,20 @@ def thumbnail(path, digest):
             out = BytesIO()
             ImageOps.exif_transpose(im).convert("RGB").save(out, "JPEG", quality=86)
             return out.getvalue()
+
+
+def list_change(method, body):
+    """Validate a POST (add one target) or PUT (complete order) body before opening the database."""
+    is_id = lambda v: type(v) is int
+    if method == "POST" and isinstance(body, dict) and len(body) == 1:
+        ((target, value),) = body.items()
+        if target in procurement.TARGETS and is_id(value):
+            return lambda db: procurement.add(db, target, value)
+    if method == "PUT" and isinstance(body, dict) and body.keys() == {"ids"}:
+        ids = body["ids"]
+        if isinstance(ids, list) and all(map(is_id, ids)):
+            return lambda db: procurement.reorder(db, ids)
+    raise HTTPException(400)
 
 
 def create_app(database: Path, music: Path, tailnet_host: str = "", ui: Path = UI):
@@ -108,9 +142,47 @@ def create_app(database: Path, music: Path, tailnet_host: str = "", ui: Path = U
         with closing(reader(database)) as db:
             rows = list(catalog.library(db))
             return JSONResponse(
-                {"tracks": rows, "modified": database.stat().st_mtime, **enrichment.collection(db)},
+                {
+                    "tracks": rows,
+                    "modified": database.stat().st_mtime,
+                    "procurement": procurement.items(db),
+                    **enrichment.collection(db),
+                },
                 headers=HEADERS,
             )
+
+    def edit_list(change):
+        with closing(writer(database)) as db:
+            try:
+                if db.execute("PRAGMA user_version").fetchone()[0] < 6:
+                    raise HTTPException(503)
+                change(db)
+                result = procurement.items(db)
+                db.execute("COMMIT")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+        return JSONResponse({"items": result}, headers=HEADERS)
+
+    async def change_list(request):
+        same_origin(request)
+        if request.method == "DELETE":
+            entry = request.path_params["id"]
+            change = lambda db: procurement.remove(db, entry)
+        else:
+            if not request.headers.get("content-type", "").startswith("application/json"):
+                raise HTTPException(415)
+            try:
+                body = await request.json()
+            except ValueError as exc:
+                raise HTTPException(400) from exc
+            change = list_change(request.method, body)
+        try:
+            return await run_in_threadpool(edit_list, change)
+        except LookupError as exc:
+            raise HTTPException(404) from exc
+        except ValueError as exc:
+            raise HTTPException(409) from exc
 
     def detail(request):
         with closing(reader(database)) as db:
@@ -167,6 +239,8 @@ def create_app(database: Path, music: Path, tailnet_host: str = "", ui: Path = U
             Route("/api/library", library),
             Route("/api/exchange-rates", exchange_rates),
             Route("/api/tracks/{id:int}", detail),
+            Route("/api/procurement", change_list, methods=["POST", "PUT"]),
+            Route("/api/procurement/{id:int}", change_list, methods=["DELETE"]),
             Route("/api/album-covers/{group:uuid}", album_cover),
             Route("/api/covers/{digest}", cover),
             Route("/assets/{name}", asset),

@@ -6,6 +6,7 @@
   import Header from "./lib/components/layout/Header.svelte";
   import LibraryPage from "./lib/components/library/LibraryPage.svelte";
   import Overview from "./lib/components/overview/Overview.svelte";
+  import ProcurementPage from "./lib/components/procurement/ProcurementPage.svelte";
   import { useApp } from "./lib/state/app.svelte";
 
   const app = useApp();
@@ -28,6 +29,8 @@
       <Overview catalog={app.catalog} />
     {:else if app.page === "alben"}
       <AlbumsPage catalog={app.catalog} />
+    {:else if app.page === "beschaffung"}
+      <ProcurementPage catalog={app.catalog} />
     {:else}
       <LibraryPage catalog={app.catalog} />
     {/if}

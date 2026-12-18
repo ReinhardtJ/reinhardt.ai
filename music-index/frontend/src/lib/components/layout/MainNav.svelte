@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { LayoutGrid, Library, Music } from "@lucide/svelte";
+  import { LayoutGrid, Library, ListOrdered, Music } from "@lucide/svelte";
   import type { Page } from "../../domain/routing";
   import { useApp } from "../../state/app.svelte";
 
@@ -8,6 +8,7 @@
     { page: "uebersicht", label: "Übersicht", icon: LayoutGrid },
     { page: "bibliothek", label: "Bibliothek", icon: Library },
     { page: "alben", label: "Alben", icon: Music },
+    { page: "beschaffung", label: "Beschaffung", icon: ListOrdered },
   ];
 </script>
 
@@ -28,6 +29,11 @@
       ]}
     >
       <Icon class="hidden size-4.5 lg:block" />{label}
+      {#if page === "beschaffung" && app.procurement.items.length}
+        <span class="min-w-5 rounded-md bg-lime-300/10 px-1.5 text-center text-xs font-semibold text-lime-300"
+          >{app.procurement.items.length}</span
+        >
+      {/if}
     </a>
   {/each}
 </nav>

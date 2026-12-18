@@ -202,6 +202,14 @@ def merge(db, keep, drop):
     move_research(db, keep, drop)
     for table in ("files", "external_tracks"):
         db.execute(f"UPDATE {table} SET track_id=? WHERE track_id=?", (keep, drop))
+    # A shopping-list entry follows the merged track; if both were listed, the better place stays.
+    db.execute(
+        """UPDATE procurement SET position=min(position, coalesce(
+               (SELECT position FROM procurement WHERE track_id=?), position)) WHERE track_id=?""",
+        (drop, keep),
+    )
+    db.execute("UPDATE OR IGNORE procurement SET track_id=? WHERE track_id=?", (keep, drop))
+    db.execute("DELETE FROM procurement WHERE track_id=?", (drop,))
     db.execute("UPDATE tracks SET notes=? WHERE id=?", (notes, keep))
     for a, b in db.execute(
         "DELETE FROM separate_tracks WHERE ? IN (a,b) RETURNING a, b", (drop,)

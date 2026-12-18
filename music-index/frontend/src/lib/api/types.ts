@@ -158,7 +158,20 @@ export interface LibraryResponse {
   hints?: Record<string, string[]>;
   /** ISRCs per track, from file tags and research. */
   isrcs?: Record<string, string[]>;
+  /** Shopping list in priority order. */
+  procurement?: ProcurementItem[];
 }
+
+/** One shopping-list entry: exactly one of track or album. */
+export interface ProcurementItem {
+  id: number;
+  track_id: number | null;
+  album_id: number | null;
+  position: number;
+  added_at: string;
+}
+
+export type ProcurementTarget = { track_id: number } | { album_id: number };
 
 /** `GET /api/tracks/{id}`: the library row plus all present paths and raw embedded tags. */
 export interface TrackDetail extends Omit<Track, "playlists" | "placeholders"> {

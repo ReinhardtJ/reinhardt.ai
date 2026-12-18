@@ -1,10 +1,11 @@
-export type Page = "uebersicht" | "bibliothek" | "alben";
+export type Page = "uebersicht" | "bibliothek" | "alben" | "beschaffung";
 export type Params = Record<string, string>;
 
 export const PAGE_NAMES: Record<Page, string> = {
   uebersicht: "Übersicht",
   bibliothek: "Bibliothek",
   alben: "Alben",
+  beschaffung: "Beschaffung",
 };
 
 const isPage = (value: string): value is Page => Object.hasOwn(PAGE_NAMES, value);

@@ -5,6 +5,7 @@ import type { AlbumView } from "../domain/catalog";
 import { hashFor, PAGE_NAMES, parseHash, type Page, type Params } from "../domain/routing";
 import { DrawerState } from "./drawer.svelte";
 import { LibraryState } from "./library.svelte";
+import { ProcurementState } from "./procurement.svelte";
 
 /** The browser features the app uses, replaceable in tests. */
 export interface Browser {
@@ -22,11 +23,12 @@ const browser = (): Browser => ({
 });
 
 /**
- * Application state: the library, the current page with its URL parameters, the search box
- * and the drawer. The URL hash is the source of truth for page and filters.
+ * Application state: the library, the shopping list, the current page with its URL parameters,
+ * the search box and the drawer. The URL hash is the source of truth for page and filters.
  */
 export class MusicIndexApp {
   readonly library: LibraryState;
+  readonly procurement: ProcurementState;
   readonly drawer = new DrawerState();
   /** Set once the library is loaded and the hash was applied. */
   page = $state<Page | null>(null);
@@ -38,6 +40,7 @@ export class MusicIndexApp {
     private readonly env: Browser = browser(),
   ) {
     this.library = new LibraryState(api);
+    this.procurement = new ProcurementState(api);
   }
 
   get catalog() {
@@ -45,7 +48,9 @@ export class MusicIndexApp {
   }
 
   async refresh() {
-    if (await this.library.refresh()) this.route();
+    if (!(await this.library.refresh())) return;
+    this.procurement.reset(this.library.catalog!.procurement);
+    this.route();
   }
 
   /** Apply the current hash. Does nothing before the first successful load. */

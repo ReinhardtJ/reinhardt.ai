@@ -12,6 +12,7 @@
   import Intro from "./Intro.svelte";
   import ResourceLinks from "./ResourceLinks.svelte";
   import Offers from "./Offers.svelte";
+  import ProcurementToggle from "./ProcurementToggle.svelte";
 
   let { album }: { album: AlbumView } = $props();
   const app = useApp();
@@ -24,6 +25,7 @@
 </script>
 
 <Intro src={albumCover(album)} album title={album.title} lines={[album.artist, albumSubtitle(album)]} />
+<ProcurementToggle target={{ album_id: album.id }} />
 <Fields data={counts} />
 <Offers editions={album.editions} />
 {#if album.group_mbid}

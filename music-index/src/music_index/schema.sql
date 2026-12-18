@@ -263,4 +263,15 @@ CREATE TABLE IF NOT EXISTS offer_checks (
 );
 CREATE INDEX IF NOT EXISTS checks_track ON offer_checks(track_id,provider);
 CREATE INDEX IF NOT EXISTS checks_release ON offer_checks(release_id,provider);
-PRAGMA user_version = 5;
+-- Prioritized shopping list, edited in the web UI: one track or one album per entry.
+CREATE TABLE IF NOT EXISTS procurement (
+    id INTEGER PRIMARY KEY,
+    track_id INTEGER REFERENCES tracks(id) ON DELETE CASCADE,
+    album_id INTEGER REFERENCES albums(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    added_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    CHECK ((track_id IS NULL) <> (album_id IS NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS procurement_track ON procurement(track_id) WHERE track_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS procurement_album ON procurement(album_id) WHERE album_id IS NOT NULL;
+PRAGMA user_version = 6;

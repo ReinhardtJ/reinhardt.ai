@@ -10,6 +10,7 @@
   import Fields from "./Fields.svelte";
   import Intro from "./Intro.svelte";
   import Playlists from "./Playlists.svelte";
+  import ProcurementToggle from "./ProcurementToggle.svelte";
   import ResearchSection from "./ResearchSection.svelte";
   import TrackTags from "./TrackTags.svelte";
 
@@ -61,6 +62,7 @@
   title={t.display_title}
   lines={[t.artist || "Interpret fehlt", t.album || "Album fehlt"]}
 />
+<ProcurementToggle target={{ track_id: t.id }} />
 <ResearchSection track={t} />
 {#if t.error}
   <DetailText warn>{t.error}</DetailText>

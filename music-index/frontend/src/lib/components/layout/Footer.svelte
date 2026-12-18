@@ -9,7 +9,7 @@
 <footer
   class="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800 pt-5 pb-8 text-xs text-zinc-400"
 >
-  <span class="flex items-center gap-1.5"><Lock class="size-4" />Schreibgeschützt</span>
+  <span class="flex items-center gap-1.5"><Lock class="size-4" />Musikdateien schreibgeschützt</span>
   <span
     >{app.catalog ? "Indexstand · " + formatTimestamp(app.catalog.modified) : ""}</span
   >

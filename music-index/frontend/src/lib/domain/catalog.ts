@@ -4,6 +4,7 @@ import type {
   ContentKind,
   LibraryResponse,
   OfferCheck,
+  ProcurementItem,
   Research,
   ResourceLink,
   Track,
@@ -35,11 +36,14 @@ export interface Catalog {
   hints: Map<number, string[]>;
   isrcs: Map<number, string[]>;
   albums: AlbumView[];
+  albumById: Map<number, AlbumView>;
   albumsByTrack: Map<number, AlbumView[]>;
   albumTypes: string[];
   /** One cover per album among local tracks, in a stable shuffled order. */
   covers: Track[];
   quality: QualityBucket[];
+  /** The shopping list as loaded; later edits live in the procurement state. */
+  procurement: ProcurementItem[];
   modified: number;
 }
 
@@ -100,10 +104,12 @@ export function buildCatalog(data: LibraryResponse): Catalog {
     hints: byTrackId(data.hints),
     isrcs: byTrackId(data.isrcs),
     albums,
+    albumById: new Map(albums.map((a) => [a.id, a])),
     albumsByTrack,
     albumTypes: [...new Set(albums.flatMap((a) => a.types))].sort(),
     covers: uniqueCovers(local),
     quality: qualityBuckets(local),
+    procurement: data.procurement ?? [],
     modified: data.modified,
   };
 }

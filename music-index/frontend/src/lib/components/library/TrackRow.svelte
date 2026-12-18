@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ChevronRight } from "@lucide/svelte";
+  import { ChevronRight, ListOrdered } from "@lucide/svelte";
   import { trackCover } from "../../domain/covers";
   import { display, formatDuration } from "../../domain/format";
   import { audioLabel, type ListedTrack } from "../../domain/library";
@@ -13,6 +13,7 @@
 
   const subtitle = $derived(track.artist || "Interpret fehlt");
   const position = $derived(track.playlistPosition ? track.playlistPosition + ". " : "");
+  const listed = $derived(app.procurement.placeOf({ track_id: track.id }));
 </script>
 
 <button
@@ -24,8 +25,9 @@
   <span class={[col.title, "flex items-center gap-3 text-white"]}>
     <Art variant="row" src={trackCover(track)} />
     <span class="min-w-0">
-      <b class="block truncate font-semibold group-hover:text-lime-300"
-        >{position + track.display_title}</b
+      <b class="flex items-center gap-1.5 font-semibold group-hover:text-lime-300"
+        ><span class="truncate">{position + track.display_title}</span>
+        {#if listed}<ListOrdered class="size-3.5 shrink-0 text-lime-300" aria-label="Platz {listed} in der Beschaffung" />{/if}</b
       >
       <small class="mt-0.5 block truncate text-xs text-zinc-400">{subtitle}</small>
     </span>

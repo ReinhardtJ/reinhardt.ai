@@ -1,15 +1,16 @@
 # Music Index
 
-A read-only catalog of a personal music collection. It brings local audio files and playlists from
+A catalog of a personal music collection. It brings local audio files and playlists from
 YouTube Music, SoundCloud and Spotify together in one SQLite database, identifies the recordings
 (MusicBrainz, Deezer), groups them into albums and editions, and records where an original can be
-streamed or bought. The long-term goal is to replace rips with purchased originals, one album at a time.
+streamed or bought. The long-term goal is to replace rips with purchased originals, one album at a time;
+a prioritized shopping list in the web UI decides what comes next.
 
 ## Principles
 
 - **Audio files are never modified.** The scanner reads tags and audio properties only and does not follow symlinks.
-- **The web UI is read-only.** It serves the catalog and cover thumbnails, never audio or arbitrary files.
-  All changes go through the CLI.
+- **The web UI only edits the shopping list.** It serves the catalog and cover thumbnails, never audio
+  or arbitrary files. Everything else (scans, imports, research, merges) goes through the CLI.
 - **Manual decisions are final.** Reviewed research is stored with `manual=1`; later imports refuse to
   overwrite it instead of silently replacing it.
 - **No automatic merges.** Tracks are merged only on explicit request (`music merge`).
@@ -29,6 +30,7 @@ src/music_index/      Python package
   enrichment.py       classification, identifiers, reviewed research imports
   offers.py           reviewed purchase and download snapshots
   exchange.py         public ECB exchange rates for price display
+  procurement.py      prioritized shopping list of tracks and albums
   web.py              Starlette app: JSON API, thumbnails, built UI
   schema.sql          SQLite schema (migrated in place, see `database.py`)
 frontend/             Svelte UI, built into src/music_index/ui
@@ -49,6 +51,7 @@ tests/                pytest suite
 | `albums`, `releases`, `release_tracks` | album groups, their editions and the tracks on them |
 | `resource_links` | streaming, purchase and free-download links per track or edition, with status, country and check date |
 | `offer_*` | details of reviewed purchase offers (formats, prices, covered tracks) |
+| `procurement` | shopping list: one track or album per entry, in priority order; follows track merges |
 
 ## Configuration
 
@@ -94,16 +97,24 @@ The UI is a Svelte 5 app with TypeScript, Tailwind CSS, axios and Lucide icons. 
 
 Pages: overview, library with filters (research status, identifiers such as TIDAL/MusicBrainz/ISRC,
 content kind, playlist, tags, provenance, files, audio quality), albums, and a detail drawer
-per track and album. Routing uses the URL hash, so filtered views can be bookmarked.
+per track and album, plus the shopping list (*Beschaffung*): tracks and albums are added from their
+details and reordered by drag and drop or the arrow buttons. Routing uses the URL hash, so filtered
+views can be bookmarked.
 
 | Endpoint | Content |
 |---|---|
 | `GET /health` | health check used by the container |
-| `GET /api/library` | all tracks with research, albums, editions, links, content kinds and ISRCs |
+| `GET /api/library` | all tracks with research, albums, editions, links, content kinds, ISRCs and the shopping list |
 | `GET /api/tracks/{id}` | one track with all paths and raw tags |
 | `GET /api/covers/{digest}` | embedded cover thumbnail of a file |
 | `GET /api/album-covers/{group}` | cached album cover by MusicBrainz release group |
 | `GET /api/exchange-rates` | ECB reference rates for price display |
+| `POST /api/procurement` | add `{"track_id": n}` or `{"album_id": n}` to the end of the shopping list |
+| `PUT /api/procurement` | set the complete order: `{"ids": [...]}` with every entry exactly once |
+| `DELETE /api/procurement/{id}` | remove an entry |
+
+Writes require JSON and an `Origin` header matching the host, so other sites cannot trigger them
+from a browser in the tailnet. Each answers with the complete list as `{"items": [...]}`.
 
 ## Development
 
@@ -130,10 +141,10 @@ The `Dockerfile` builds the frontend in a Node stage and the Python package with
 resource with base directory `/music-index`:
 
 - read-only container, all capabilities dropped, `no-new-privileges`
-- music directory and database directory mounted read-only
+- music directory mounted read-only; database directory writable for shopping-list edits
 - bound to `127.0.0.1:8765` and published into the tailnet with `tailscale serve --https=8765`; no public route
 - set `MUSIC_UI_HOST` to the host's tailnet DNS name in Coolify
 
 Database changes (scans, imports, research) run on the host with the CLI against the database
-under `/srv/data/music-index`. The container only reads it. Back up the database before migrations
-or bulk imports.
+under `/srv/data/music-index`. The container writes only the `procurement` table. Back up the database
+before migrations or bulk imports.
