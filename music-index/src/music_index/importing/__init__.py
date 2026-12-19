@@ -30,6 +30,13 @@ class Album:
     streaming: dict | None = None
     offer: dict | None = None
     warnings: list[str] = field(default_factory=list)
+    loose: bool = False
+
+    @property
+    def total_tracks(self):
+        if self.loose and not self.release:
+            return None  # A selection of files can be an arbitrary part of an album.
+        return len(self.tracks)
 
 
 def sha256(path):

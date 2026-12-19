@@ -282,7 +282,37 @@ def enrich(album):
         found = False
     if not found:
         album.warnings.append("No verified MusicBrainz edition. Using the archive tags.")
-    elif os.getenv("TIDAL_CLIENT_ID") and os.getenv("TIDAL_CLIENT_SECRET"):
+    else:
+        _streaming(album)
+    return genre, published
+
+
+def exact_release(album, mbid):
+    """Only an explicitly requested, complete, verified digital release may be used."""
+    key = str(UUID(mbid))
+    try:
+        release = _mb(
+            "release/" + key, inc="release-groups+recordings+artist-credits+isrcs+labels+url-rels"
+        )
+        if release["id"] != key or not _identify(album, release):
+            raise ValueError
+        if album.url:
+            apple_ids = {
+                r["url"]["resource"].split("?")[0].rstrip("/").split("/")[-1]
+                for r in release.get("relations", [])
+                if r["url"]["resource"].startswith("https://music.apple.com/")
+            }
+            if apple_ids and album.url.split("/")[-1] not in apple_ids:
+                raise ValueError
+    except LOOKUP_ERRORS:
+        raise ValueError(
+            "Cannot verify the complete album against this MusicBrainz release"
+        ) from None
+    _streaming(album)
+
+
+def _streaming(album):
+    if os.getenv("TIDAL_CLIENT_ID") and os.getenv("TIDAL_CLIENT_SECRET"):
         try:
             _tidal(album, os.environ["TIDAL_CLIENT_ID"], os.environ["TIDAL_CLIENT_SECRET"])
         except LOOKUP_ERRORS:
@@ -290,4 +320,3 @@ def enrich(album):
         else:
             if not album.streaming:
                 album.warnings.append("No unambiguous complete TIDAL edition.")
-    return genre, published

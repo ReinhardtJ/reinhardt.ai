@@ -129,7 +129,7 @@ def _members(archive):
             yield z, name
 
 
-def _position(value):
+def position(value):
     match = re.fullmatch(r"0*([1-9][0-9]{0,3})(?:/[0-9]+)?", value or "")
     if not match:
         raise ValueError("Missing or invalid track/disc number")
@@ -178,8 +178,8 @@ def unpack(path, work):
             tracks.append(
                 Track(
                     dest,
-                    _position(fields["disc_number"] or "1"),
-                    _position(fields["track_number"]),
+                    position(fields["disc_number"] or "1"),
+                    position(fields["track_number"]),
                     fields,
                 )
             )

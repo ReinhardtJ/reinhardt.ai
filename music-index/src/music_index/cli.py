@@ -300,18 +300,18 @@ def _preview_or_apply(run, apply):
 
 @app.command("import")
 def import_music(
-    path: Annotated[
-        Path | None, typer.Argument(help="Local album ZIP. Omit for a hidden receipt prompt.")
+    paths: Annotated[
+        list[Path] | None, typer.Argument(help="Audio files or one Bandcamp ZIP.")
     ] = None,
     source: Annotated[
-        str, typer.Option("--from", "--source", help="Input type, currently bandcamp.")
+        str, typer.Option("--from", "--source", help="Input type: files or bandcamp.")
     ] = ...,
     apply: Annotated[
         bool, typer.Option("--apply", help="Publish files and commit the catalog changes.")
     ] = False,
     purchased_on: Annotated[
         str | None,
-        typer.Option("--purchased-on", help="Confirm this ZIP as a purchase (YYYY-MM-DD)."),
+        typer.Option("--purchased-on", help="Confirm the input as a purchase (YYYY-MM-DD)."),
     ] = None,
     album_url: Annotated[
         str | None,
@@ -320,8 +320,23 @@ def import_music(
     genre: Annotated[
         str | None, typer.Option("--genre", help="Fill missing FLAC genre tags.")
     ] = None,
+    cover: Annotated[
+        Path | None, typer.Option("--cover", help="JPEG or PNG for one album of files.")
+    ] = None,
+    release_mbid: Annotated[
+        str | None,
+        typer.Option(
+            "--release-mbid", help="Verify a complete file import against this MusicBrainz release."
+        ),
+    ] = None,
 ):
-    """Preview an album import. Add --apply to publish and update the catalog.
+    """Preview a music import. Add --apply to publish and update the catalog.
+
+    music import --from files track.m4a another.mp3
+
+    Files are grouped by their tags. Apple account tags require FFmpeg to
+    remux without transcoding. Supply --cover for a single album and
+    --release-mbid for optional online matching of a complete digital edition.
 
     music import --from bandcamp album.zip
 
@@ -346,14 +361,22 @@ def import_music(
 
     from mutagen import MutagenError
 
-    from .importing import bandcamp, lookup, media, publish
+    from .importing import bandcamp, files, lookup, media, publish
 
-    if source != "bandcamp":
-        raise typer.BadParameter("Supported input: bandcamp", param_hint="--from")
+    paths = paths or []
+    if source not in ("bandcamp", "files", "file"):
+        raise typer.BadParameter("Supported input: files or bandcamp", param_hint="--from")
+    if source == "bandcamp" and (len(paths) > 1 or cover or release_mbid):
+        raise typer.BadParameter("Bandcamp accepts one ZIP or a receipt, without file options")
+    if source != "bandcamp" and album_url:
+        raise typer.BadParameter("--album-url is for Bandcamp only")
     root, db_path = music_path(), database_path()
     if not db_path.is_file() or db_path.is_relative_to(root) or not root.is_dir():
         raise typer.BadParameter("Check MUSIC_PATH and DATABASE_PATH and run music scan first")
-    if path and (str(path).startswith(("https:/", "http:/")) or bandcamp.PRIVATE.search(str(path))):
+    if any(
+        str(path).startswith(("https:/", "http:/")) or bandcamp.PRIVATE.search(str(path))
+        for path in paths
+    ):
         raise typer.BadParameter("Use the hidden prompt for receipts")
     try:
         folder = Path(
@@ -362,6 +385,17 @@ def import_music(
         if folder.is_relative_to(root):
             raise ValueError("Keep the staging directory outside MUSIC_PATH")
         with tempfile.TemporaryDirectory(prefix="music-import-", dir=folder) as temp:
+            if source != "bandcamp":
+                albums = files.load(paths, Path(temp), purchased_on=purchased_on, cover=cover)
+                if release_mbid:
+                    if len(albums) != 1:
+                        raise ValueError("--release-mbid requires exactly one album")
+                    lookup.exact_release(albums[0], release_mbid)
+                for album in albums:
+                    media.prepare(album, genre)
+                emit(publish.execute_many(db_path, root, albums, apply=apply))
+                return
+            path = paths[0] if paths else None
             receipt = None
             if path is None:
                 if purchased_on or album_url:

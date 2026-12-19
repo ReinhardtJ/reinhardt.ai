@@ -1,6 +1,7 @@
 """Catalog writes for a single prepared batch. The caller owns the transaction."""
 
 from datetime import date
+from urllib.parse import urlsplit
 
 from .. import catalog, enrichment, offers, scanner
 from ..text import folded
@@ -47,12 +48,33 @@ def _album(db, a):
     ).lastrowid
 
 
-def _edition(db, aid, a, stream=False):
+def _store_link(db, aid, album):
+    if album.provider != "iTunes Store" or not album.url:
+        return None
+    store_id = album.url.rsplit("/", 1)[-1]
+    matches = []
+    for row in db.execute(
+        """SELECT l.release_id,l.id,l.url FROM resource_links l
+           JOIN releases r ON r.id=l.release_id JOIN offer_details o ON o.link_id=l.id
+           WHERE r.album_id=? AND l.provider=? AND l.kind='purchase'""",
+        (aid, album.provider),
+    ):
+        parsed = urlsplit(row[2])
+        if parsed.hostname == "music.apple.com" and parsed.path.rstrip("/").endswith(
+            "/" + store_id
+        ):
+            matches.append(row)
+    if len(matches) > 1:
+        raise ValueError("Ambiguous store release")
+    return matches[0] if matches else None
+
+
+def _edition(db, aid, a, stream=False, store=None):
     r = a.streaming if stream else (a.release or {})
     mid = None if stream else r.get("id")
     code = r.get("barcode") or None
-    existing = None
-    if mid:
+    existing = store[0] if store else None
+    if mid and not existing:
         existing = _one(
             db.execute("SELECT id FROM releases WHERE album_id=? AND release_mbid=?", (aid, mid)),
             "release ID",
@@ -72,12 +94,20 @@ def _edition(db, aid, a, stream=False):
             ),
             "purchase link",
         )
+    if not existing and not stream and a.loose and not mid:
+        existing = _one(
+            db.execute(
+                "SELECT id FROM releases WHERE album_id=? AND format='Digital Media' AND title=?",
+                (aid, a.title),
+            ),
+            "digital release",
+        )
     if not existing and not stream:
         existing = _one(
             db.execute(
                 """SELECT id FROM releases WHERE album_id=? AND release_mbid IS NULL
-           AND barcode IS NULL AND format='Digital Media' AND total_tracks=? AND title=?""",
-                (aid, len(a.tracks), a.title),
+           AND barcode IS NULL AND format='Digital Media' AND (total_tracks IS NULL OR total_tracks=?) AND title=?""",
+                (aid, a.total_tracks, a.title),
             ),
             "digital release",
         )
@@ -85,10 +115,19 @@ def _edition(db, aid, a, stream=False):
         row = db.execute(
             "SELECT total_tracks,release_mbid FROM releases WHERE id=?", (existing,)
         ).fetchone()
-        if (row[0] and row[0] != len(a.tracks)) or (mid and row[1] and mid != row[1]):
+        if (row[0] and a.total_tracks and row[0] != a.total_tracks) or (
+            mid and row[1] and mid != row[1]
+        ):
             raise ValueError("Existing edition differs from the import")
         if mid and not row[1]:
             db.execute("UPDATE releases SET release_mbid=? WHERE id=?", (mid, existing))
+        if row[0] and any(t.position > row[0] for t in a.tracks):
+            raise ValueError("Track position outside the existing edition")
+        if mid:
+            db.execute(
+                "UPDATE releases SET barcode=coalesce(barcode,?), total_tracks=coalesce(total_tracks,?) WHERE id=?",
+                (code, a.total_tracks, existing),
+            )
         return existing
     label = next(iter(r.get("label-info", [])), {})
     return db.execute(
@@ -103,7 +142,7 @@ def _edition(db, aid, a, stream=False):
             (label.get("label") or {}).get("name"),
             code,
             label.get("catalog-number"),
-            len(a.tracks),
+            a.total_tracks,
         ),
     ).lastrowid
 
@@ -184,8 +223,11 @@ def _metadata(db, tid, t):
 
 def record(db, album, entries, root=None):
     """Use staged files during preview and the final files during publication."""
-    aid = _album(db, album)
-    rid = _edition(db, aid, album)
+    aid = rid = store = None
+    if album.title and any(t.position for t in album.tracks):
+        aid = _album(db, album)
+        store = _store_link(db, aid, album)
+        rid = _edition(db, aid, album, store=store)
     streaming = _edition(db, aid, album, True) if album.streaming else None
     if streaming:
         _stream(db, None, streaming, "album", album.streaming["id"])
@@ -215,7 +257,7 @@ def record(db, album, entries, root=None):
                 AND sha256 IN (SELECT sha256 FROM paths WHERE path=? AND present)""",
                 (
                     album.provider,
-                    album.url or album.provider,
+                    store[2] if store else album.url or album.provider,
                     album.purchased_on,
                     album.purchased_on,
                     tid,
@@ -224,10 +266,15 @@ def record(db, album, entries, root=None):
             )
             catalog.refresh_titles(db, tid)
             _metadata(db, tid, t)
-        _associate(db, rid, tid, t, album.provider)
+        if rid and t.position:
+            _associate(db, rid, tid, t, album.provider)
         if streaming:
             _associate(db, streaming, tid, t, "TIDAL")
             _stream(db, tid, None, "track", t.tidal)
+        if store and t.recording:
+            db.execute(
+                "INSERT OR IGNORE INTO offer_tracks(link_id,track_id) VALUES(?,?)", (store[1], tid)
+            )
         members.append(tid)
     if (
         album.offer

@@ -382,3 +382,119 @@ def test_audio_archive_and_reimport(env, tmp_path, ext):
         assert imported.read_bytes() == src.read_bytes()
     assert result(run(z, "--apply"))["counts"] == {"skip": 1}
     assert z.read_bytes() == before
+
+
+def run_files(*args):
+    return CliRunner().invoke(app, ["import", "--from", "files", *map(str, args)])
+
+
+def test_file_selection_preview_purchase_and_repeat(env, tmp_path):
+    music, path, _ = env
+    one, two = tmp_path / "1.wav", tmp_path / "2.wav"
+    before = [p.read_bytes() for p in (one, two)]
+    with closing(connect(path)) as db, db:
+        tid = seed(db)
+    preview = result(run_files(two, one))
+    assert preview["counts"] == {"attach": 1, "create": 1}
+    assert not list(music.iterdir())
+    first = result(run_files(two, "--apply"))
+    assert first["counts"] == {"create": 1}
+    with closing(connect(path)) as db:
+        assert db.execute("SELECT total_tracks FROM releases").fetchone()[0] is None
+        assert db.execute("SELECT original FROM files").fetchone()[0] == "unknown"
+    args = (two, one, "--purchased-on", "2025-02-01", "--apply")
+    imported = result(run_files(*args))
+    assert imported["counts"] == {"attach": 1, "update": 1}
+    assert imported["release_id"] == first["release_id"]
+    assert imported["tracks"][0] == tid
+    assert result(run_files(*args))["counts"] == {"skip": 2}
+    assert [p.read_bytes() for p in (one, two)] == before
+    with closing(connect(path)) as db:
+        assert (
+            db.execute(
+                "SELECT count(*) FROM files WHERE original='yes' AND purchased_on='2025-02-01'"
+            ).fetchone()[0]
+            == 2
+        )
+        assert db.execute("SELECT count(*) FROM release_tracks").fetchone()[0] == 2
+
+
+def test_file_batches_are_atomic(env, tmp_path, monkeypatch):
+    music, path, _ = env
+    one, two = tmp_path / "1.wav", tmp_path / "2.wav"
+    audio = WAVE(two)
+    del audio.tags["TALB"]
+    del audio.tags["TRCK"]
+    audio.save()
+    assert run_files(one, one, "--apply").exit_code == 1
+    assert run_files(one, tmp_path / "bad.mp3", "--apply").exit_code == 1
+    assert not list(music.iterdir())
+    real = publish.record
+
+    def fail(db, album, entries, root=None):
+        value = real(db, album, entries, root)
+        if root and not album.title:
+            raise ValueError("late failure")
+        return value
+
+    with monkeypatch.context() as m:
+        m.setattr(publish, "record", fail)
+        assert "late failure" in run_files(one, two, "--apply").output
+    assert not list(music.iterdir())
+    with closing(connect(path)) as db:
+        assert db.execute("SELECT count(*) FROM files").fetchone()[0] == 0
+    out = result(run_files(one, two, "--apply"))
+    assert out["counts"] == {"create": 2}
+    assert out["albums"][1]["release_id"] is None
+    assert (music / "Artist/Singles/Second.wav").is_file()
+    assert result(run_files(one, two, "--apply"))["counts"] == {"skip": 2}
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg needed for synthetic audio")
+def test_store_file_privacy_and_audio(env, tmp_path):
+    from mutagen.mp4 import MP4
+
+    music, path, _ = env
+    src = tmp_path / "source.m4a"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=0.25",
+            "-metadata",
+            "title=Track",
+            "-metadata",
+            "album=Spring",
+            "-metadata",
+            "artist=Artist",
+            "-metadata",
+            "track=3/8",
+            str(src),
+        ],
+        check=True,
+    )
+    audio = MP4(src)
+    audio["apID"] = ["private-owner"]
+    audio["ownr"] = ["private-owner"]
+    audio["purd"] = ["2025-04-04"]
+    audio["plID"] = [12345]
+    audio.save()
+    before = src.read_bytes()
+    cover = tmp_path / "cover.png"
+    Image.new("RGB", (32, 32), "red").save(cover)
+    artwork = cover.read_bytes()
+    out = result(run_files(src, "--cover", cover, "--apply"))
+    assert out["source"] == "iTunes Store"
+    assert out["purchased_on"] is None
+    (dest,) = music.rglob("*.m4a")
+    assert audio_digest(src) == audio_digest(dest)
+    assert not {"apID", "ownr", "purd"}.intersection(MP4(dest).keys())
+    assert b"private-owner" not in path.read_bytes()
+    assert MP4(dest)["covr"][0] == artwork
+    assert MP4(dest)["plID"] == [12345]
+    assert result(run_files(src, "--apply"))["counts"] == {"skip": 1}
+    assert src.read_bytes() == before and cover.read_bytes() == artwork

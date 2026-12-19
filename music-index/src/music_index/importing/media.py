@@ -1,4 +1,4 @@
-"""Verify audio and complete FLAC tags on private working copies only."""
+"""Verify audio and complete tags on private working copies only."""
 
 import hashlib
 import os
@@ -7,14 +7,118 @@ import subprocess
 from pathlib import Path
 
 from mutagen.flac import FLAC, Picture
+from mutagen.mp4 import MP4, Atoms, MP4Cover, MP4FreeForm
 from PIL import Image
 
 from ..metadata import read_metadata
 from . import sha256
 
 
+def _mp4_digest(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        atoms = [a for a in Atoms(f).atoms if a.name == b"mdat"]
+        if not atoms:
+            raise ValueError("Missing MP4 media data")
+        for atom in atoms:
+            f.seek(atom.offset + atom.length - atom.datalength)
+            left = atom.datalength
+            while left > 0:
+                chunk = f.read(min(left, 1024**2))
+                if not chunk:
+                    raise ValueError("Truncated MP4 media data")
+                digest.update(chunk)
+                left -= len(chunk)
+    return digest.hexdigest()
+
+
+def _remux(path, audio, ffmpeg):
+    # Store files may also carry the owner in the audio sample description.
+    # Rebuild the container, retaining the exact AAC packets and public tags.
+    if not ffmpeg:
+        raise ValueError("Set MUSIC_FFMPEG to import audio containing Apple account tags")
+    output = path.with_suffix(".clean.m4a")
+    proc = subprocess.run(
+        [
+            ffmpeg,
+            "-nostdin",
+            "-v",
+            "error",
+            "-xerror",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-f",
+            "mov",
+            "-i",
+            str(path),
+            "-map",
+            "0:a:0",
+            "-map_metadata",
+            "-1",
+            "-c:a",
+            "copy",
+            str(output),
+        ],
+        capture_output=True,
+        timeout=600,
+        check=False,
+    )
+    if proc.returncode:
+        raise ValueError("Cannot copy the original audio into a clean container")
+    output.replace(path)
+    clean = MP4(path)
+    if clean.tags is None:
+        clean.add_tags()
+    clean.tags.clear()
+    clean.tags.update(audio.tags)
+    return clean
+
+
+def _prepare_mp4(album, track, ffmpeg):
+    audio = MP4(track.path)
+    if audio.info.codec in {"drms", "enca"}:
+        raise ValueError("Expected unprotected audio")
+    private = {"apID", "ownr", "purd", "xid ", "akID", "atvs"}
+    if not (
+        private.intersection(audio.keys())
+        or track.recording
+        or (album.cover and not audio.get("covr"))
+    ):
+        return
+    before = _mp4_digest(track.path)
+    if {"apID", "ownr"}.intersection(audio.keys()):
+        audio = _remux(track.path, audio, ffmpeg)
+    for name in private:
+        audio.tags.pop(name, None)
+    if track.recording:
+        row = track.recording
+        identifiers = {
+            "MusicBrainz Track Id": row["recording"]["id"],
+            "MusicBrainz Release Track Id": row["id"],
+            "MusicBrainz Album Id": album.release["id"],
+            "MusicBrainz Release Group Id": album.release["release-group"]["id"],
+        }
+        codes = row["recording"].get("isrcs", [])
+        if len(codes) == 1:
+            identifiers["ISRC"] = codes[0]
+        for name, value in identifiers.items():
+            key = "----:com.apple.iTunes:" + name
+            if key in audio and audio[key] != [value.encode()]:
+                raise ValueError("Embedded identifier conflicts with MusicBrainz")
+            audio[key] = [MP4FreeForm(value.encode())]
+    if album.cover and not audio.get("covr"):
+        fmt = MP4Cover.FORMAT_PNG if album.cover.suffix == ".png" else MP4Cover.FORMAT_JPEG
+        audio["covr"] = [MP4Cover(album.cover.read_bytes(), imageformat=fmt)]
+    audio.save()
+    if _mp4_digest(track.path) != before or private.intersection(MP4(track.path).keys()):
+        raise ValueError("Could not verify MP4 media and tags")
+    track.tags, _ = read_metadata(track.path)
+
+
 def audio_digest(path: Path):
-    """SHA-256 of FLAC frames, independent of Vorbis tags and embedded pictures."""
+    """SHA-256 of audio payload independent of FLAC or MPEG-4 tags."""
+    if path.suffix.lower() in {".mp4", ".m4a"}:
+        return _mp4_digest(path)
     if path.suffix.lower() != ".flac":
         return sha256(path)
     with path.open("rb") as f:
@@ -107,6 +211,8 @@ def _complete(album, t, genre, published, ffmpeg):
 def prepare(album, genre=None, published=None):
     ffmpeg = os.getenv("MUSIC_FFMPEG") or shutil.which("ffmpeg")
     for t in album.tracks:
+        if album.loose and t.path.suffix in {".m4a", ".mp4"}:
+            _prepare_mp4(album, t, ffmpeg)
         if t.path.suffix == ".flac":
             if not _complete(album, t, genre, published, ffmpeg):
                 warning = "FLAC frames checked. Full PCM verification requires FFmpeg and a supported MD5 signature."

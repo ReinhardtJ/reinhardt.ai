@@ -100,8 +100,9 @@ def _match(db, root, t):
         ):
             raise ValueError(f"File changed for track {tid}. Run music scan first.")
         if row["sha256"] == t.digest or (
-            t.path.suffix == p.suffix.lower() == ".flac"
-            and folded(row["album"] or "") == folded(t.tags["album"])
+            t.path.suffix == p.suffix.lower()
+            and t.path.suffix in {".flac", ".m4a", ".mp4"}
+            and folded(row["album"] or "") == folded(t.tags["album"] or "")
             and audio_digest(p) == audio_digest(t.path)
         ):
             return tid, p
@@ -133,7 +134,9 @@ def _existing_action(db, album, t, tid, path):
             (album.release or {}).get("id"),
         ),
     ).fetchone()
-    if not assigned or (album.url and row["source"] in (None, album.provider)):
+    if (not assigned and album.title and t.position) or (
+        album.url and row["source"] in (None, album.provider)
+    ):
         return "update"
     if (
         album.streaming
@@ -149,7 +152,7 @@ def _existing_action(db, album, t, tid, path):
 
 def plan(db, root, album):
     db.create_function("fold", 1, lambda s: folded(s or ""), deterministic=True)
-    folder = Path(component(album.artist)) / component(album.title)
+    folder = Path(component(album.artist)) / component(album.title or "Singles")
     multi = any(t.disc > 1 for t in album.tracks)
     entries = []
     used = set()
@@ -160,7 +163,8 @@ def plan(db, root, album):
                 raise ValueError(f"Multiple positions match track {tid}")
             used.add(tid)
         number = (f"{t.disc}-" if multi else "") + f"{t.position:02}"
-        name = component(f"{number} - {t.tags['title']}") + t.path.suffix
+        prefix = f"{number} - " if t.position and album.title else ""
+        name = component(prefix + t.tags["title"]) + t.path.suffix
         rel = folder / name
         if existing:
             rel = existing.relative_to(root)
