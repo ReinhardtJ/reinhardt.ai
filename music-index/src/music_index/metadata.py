@@ -7,20 +7,22 @@ from mutagen.flac import FLAC
 from mutagen.id3 import APIC, ID3, PRIV, UFID
 from mutagen.mp4 import MP4, Atoms, MP4Cover
 
-EXTENSIONS = {
-    ".mp3",
-    ".flac",
-    ".m4a",
-    ".m4b",
-    ".mp4",
-    ".m4v",
-    ".ogg",
-    ".oga",
-    ".opus",
-    ".wav",
-    ".aiff",
-    ".aif",
+MEDIA_TYPES = {
+    ".mp3": "audio/mpeg",
+    ".flac": "audio/flac",
+    ".m4a": "audio/mp4",
+    ".m4b": "audio/mp4",
+    ".mp4": "audio/mp4",
+    ".m4v": "video/mp4",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".wav": "audio/wav",
+    ".aiff": "audio/aiff",
+    ".aif": "audio/aiff",
 }
+EXTENSIONS = set(MEDIA_TYPES)
+
 # ID3, MPEG-4 and Vorbis comments, in that order.
 FIELDS = {
     "title": ("TIT2", "©nam", "title"),

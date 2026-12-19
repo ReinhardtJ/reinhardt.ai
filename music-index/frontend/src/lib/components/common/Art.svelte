@@ -1,6 +1,6 @@
 <!-- Square cover with a music note behind it. A missing or broken image leaves the note. -->
 <script lang="ts">
-  import { Music } from "@lucide/svelte";
+  import Music from "@lucide/svelte/icons/music";
 
   type Variant = "tile" | "row" | "intro" | "entry";
   let {

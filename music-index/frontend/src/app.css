@@ -10,7 +10,7 @@
     color-scheme: dark;
   }
   body {
-    @apply bg-zinc-950 text-zinc-100 tabular-nums;
+    @apply flex min-h-dvh flex-col bg-zinc-950 text-zinc-100 tabular-nums;
   }
   body:has(dialog[open]) {
     @apply overflow-hidden;

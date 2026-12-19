@@ -268,6 +268,38 @@ def test_web_is_read_only(root, db, tmp_path):
     assert before == (database.read_bytes(), path.read_bytes())
 
 
+def test_audio_uses_only_present_unchanged_indexed_files(root, db, tmp_path):
+    path = song(root / "track.WAV")
+    data = path.read_bytes()
+    scanner.scan(db, root)
+    with TestClient(
+        web.create_app(tmp_path / "index.db", root), base_url="http://localhost"
+    ) as client:
+        (track,) = client.get("/api/library").json()["tracks"]
+        url = "/api/audio/" + track["sha256"]
+        assert client.get("/api/audio/track.WAV").status_code == 404
+        assert client.post(url).status_code == 405
+        assert client.head(url).headers["content-type"] == "audio/wav"
+        assert client.get(url).content == data
+        piece = client.get(url, headers={"Range": "bytes=0-1"})
+        assert piece.status_code == 206 and piece.content == data[:2]
+        assert piece.headers["content-range"] == f"bytes 0-1/{len(data)}"
+        assert piece.headers["cross-origin-resource-policy"] == "same-origin"
+
+        moved = path.rename(tmp_path / "outside.wav")
+        path.symlink_to(moved)
+        assert client.get(url).status_code == 404
+        path.unlink()
+        assert client.get(url).status_code == 404
+        scanner.scan(db, root, allow_empty=True)
+        moved.rename(path)
+        assert client.get(url).status_code == 404
+        scanner.scan(db, root)
+        assert client.get(url).status_code == 200
+        path.write_bytes(data + b"changed")
+        assert client.get(url).status_code == 404
+
+
 def test_web_edits_the_shopping_list(root, db, tmp_path):
     song(root / "a.wav")
     song(root / "b.wav", title="Anders")

@@ -5,6 +5,7 @@ import type { AlbumView } from "../domain/catalog";
 import { hashFor, PAGE_NAMES, parseHash, type Page, type Params } from "../domain/routing";
 import { DrawerState } from "./drawer.svelte";
 import { LibraryState } from "./library.svelte";
+import { PlayerState } from "./player.svelte";
 import { ProcurementState } from "./procurement.svelte";
 
 /** The browser features the app uses, replaceable in tests. */
@@ -30,6 +31,7 @@ export class MusicIndexApp {
   readonly library: LibraryState;
   readonly procurement: ProcurementState;
   readonly drawer = new DrawerState();
+  readonly player = new PlayerState();
   /** Set once the library is loaded and the hash was applied. */
   page = $state<Page | null>(null);
   params = $state.raw<Params>({});

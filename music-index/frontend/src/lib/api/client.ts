@@ -38,6 +38,8 @@ export function createApiClient(http: AxiosInstance = axios.create({ baseURL: "/
   };
 }
 
+export const audioUrl = (sha256: string) => "/api/audio/" + encodeURIComponent(sha256);
+
 /** Image URLs are used directly by <img>, so they are plain strings. */
 export const coverUrl = (sha256: string) => "/api/covers/" + sha256;
 export const albumCoverUrl = (groupMbid: string) =>

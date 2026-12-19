@@ -1,9 +1,10 @@
-"""Local catalog browser. Serve thumbnails, never audio or arbitrary files.
+"""Local catalog browser. Serve thumbnails and indexed media for playback.
 
 The only writes are shopping-list edits, accepted from the app's own origin."""
 
 import base64
 import sqlite3
+import stat
 from contextlib import closing
 from functools import lru_cache
 from io import BytesIO
@@ -24,6 +25,7 @@ from starlette.routing import Route
 
 from . import catalog, enrichment, procurement
 from .exchange import ExchangeRates
+from .metadata import MEDIA_TYPES
 
 # Built by the Svelte project in /frontend (npm run build). Hashed bundles live in ui/assets.
 UI = Path(__file__).with_name("ui")
@@ -205,23 +207,44 @@ def create_app(database: Path, music: Path, tailnet_host: str = "", ui: Path = U
             headers={**HEADERS, "Cache-Control": "private, max-age=3600"},
         )
 
-    def cover(request):
-        digest = request.path_params["digest"]
+    def indexed_file(digest, *, require_cover=False):
         with closing(reader(database)) as db:
             row = db.execute(
-                """SELECT path, size_bytes, mtime_ns FROM paths JOIN files USING(sha256)
-                                WHERE sha256=? AND present=1 AND has_cover=1 ORDER BY path LIMIT 1""",
-                (digest,),
+                """SELECT path, size_bytes, mtime_ns, is_video FROM paths JOIN files USING(sha256)
+                   WHERE sha256=? AND present=1 AND error IS NULL AND (NOT ? OR has_cover=1)
+                   ORDER BY path LIMIT 1""",
+                (digest, require_cover),
             ).fetchone()
         if not row:
             raise HTTPException(404)
         try:
-            path = (music / row["path"]).resolve(strict=True)
-            if not path.is_relative_to(music) or not path.is_file():
+            path = music / row["path"]
+            if not path.is_relative_to(music) or path.resolve(strict=True) != path:
                 raise HTTPException(404)
             st = path.stat()
-            if (st.st_size, st.st_mtime_ns) != (row["size_bytes"], row["mtime_ns"]):
-                raise HTTPException(404)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise HTTPException(404) from exc
+        if not stat.S_ISREG(st.st_mode) or (st.st_size, st.st_mtime_ns) != (
+            row["size_bytes"],
+            row["mtime_ns"],
+        ):
+            raise HTTPException(404)
+        return path, st, row["is_video"]
+
+    def audio(request):
+        path, st, video = indexed_file(request.path_params["digest"])
+        media_type = MEDIA_TYPES.get(path.suffix.lower())
+        if not media_type:
+            raise HTTPException(404)
+        # FileResponse handles byte ranges, including the initial probe from Safari.
+        return FileResponse(
+            path, media_type="video/mp4" if video else media_type, stat_result=st, headers=HEADERS
+        )
+
+    def cover(request):
+        digest = request.path_params["digest"]
+        path, _, _ = indexed_file(digest, require_cover=True)
+        try:
             data = thumbnail(path, digest)
         except (OSError, ValueError, mutagen.MutagenError, Image.DecompressionBombError) as exc:
             raise HTTPException(404) from exc
@@ -243,6 +266,7 @@ def create_app(database: Path, music: Path, tailnet_host: str = "", ui: Path = U
             Route("/api/procurement/{id:int}", change_list, methods=["DELETE"]),
             Route("/api/album-covers/{group:uuid}", album_cover),
             Route("/api/covers/{digest}", cover),
+            Route("/api/audio/{digest}", audio),
             Route("/assets/{name}", asset),
             Route("/{name}", asset),
         ],

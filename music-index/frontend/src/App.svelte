@@ -4,6 +4,7 @@
   import Drawer from "./lib/components/drawer/Drawer.svelte";
   import Footer from "./lib/components/layout/Footer.svelte";
   import Header from "./lib/components/layout/Header.svelte";
+  import Player from "./lib/components/layout/Player.svelte";
   import LibraryPage from "./lib/components/library/LibraryPage.svelte";
   import Overview from "./lib/components/overview/Overview.svelte";
   import ProcurementPage from "./lib/components/procurement/ProcurementPage.svelte";
@@ -37,4 +38,5 @@
   {/if}
   <Footer />
 </main>
+<Player />
 <Drawer />

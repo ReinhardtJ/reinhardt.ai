@@ -9,8 +9,8 @@ a prioritized shopping list in the web UI decides what comes next.
 ## Principles
 
 - **Audio files are never modified.** The scanner reads tags and audio properties only and does not follow symlinks.
-- **The web UI only edits the shopping list.** It serves the catalog and cover thumbnails, never audio
-  or arbitrary files. Everything else (scans, imports, research, merges) goes through the CLI.
+- **The web UI only edits the shopping list.** It serves the catalog, thumbnails and indexed media
+  for playback. Everything else (scans, imports, research, merges) goes through the CLI.
 - **Manual decisions are final.** Reviewed research is stored with `manual=1`; later imports refuse to
   overwrite it instead of silently replacing it.
 - **No automatic merges.** Tracks are merged only on explicit request (`music merge`).
@@ -31,7 +31,7 @@ src/music_index/      Python package
   offers.py           reviewed purchase and download snapshots
   exchange.py         public ECB exchange rates for price display
   procurement.py      prioritized shopping list of tracks and albums
-  web.py              Starlette app: JSON API, thumbnails, built UI
+  web.py              Starlette app: JSON API, media playback, thumbnails, built UI
   schema.sql          SQLite schema (migrated in place, see `database.py`)
 frontend/             Svelte UI, built into src/music_index/ui
 tests/                pytest suite
@@ -101,11 +101,17 @@ per track and album, plus the shopping list (*Beschaffung*): tracks and albums a
 details and reordered by drag and drop or the arrow buttons. Routing uses the URL hash, so filtered
 views can be bookmarked.
 
+Click the cover or note icon in a local track's library row to play or pause it. The rest of the
+row opens track details. The bottom bar keeps playback and volume controls available across pages.
+Playback uses the original file and depends on the browser's codec support. Anyone with access to
+the app can retrieve these files, including their embedded tags. Keep access private.
+
 | Endpoint | Content |
 |---|---|
 | `GET /health` | health check used by the container |
 | `GET /api/library` | all tracks with research, albums, editions, links, content kinds, ISRCs and the shopping list |
 | `GET /api/tracks/{id}` | one track with all paths and raw tags |
+| `GET /api/audio/{digest}` | indexed local media by SHA-256, with byte-range support |
 | `GET /api/covers/{digest}` | embedded cover thumbnail of a file |
 | `GET /api/album-covers/{group}` | cached album cover by MusicBrainz release group |
 | `GET /api/exchange-rates` | ECB reference rates for price display |
