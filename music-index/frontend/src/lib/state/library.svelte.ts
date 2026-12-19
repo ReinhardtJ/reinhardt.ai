@@ -1,5 +1,6 @@
+import { SvelteMap } from "svelte/reactivity";
 import type { ApiClient } from "../api/client";
-import type { Track, TrackDetail } from "../api/types";
+import type { Origin, Track, TrackDetail } from "../api/types";
 import { buildCatalog, initialShelf, shuffledShelf, type Catalog } from "../domain/catalog";
 
 export const LOADING_MESSAGE = "Index wird geladen …";
@@ -14,6 +15,8 @@ export class LibraryState {
   status = $state<string | null>(LOADING_MESSAGE);
   refreshing = $state(false);
   shelf = $state.raw<Track[]>([]);
+  readonly savingOriginal = new SvelteMap<number, Origin>();
+  readonly originalErrors = new SvelteMap<number, string>();
   #cooldown: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly api: ApiClient) {}
@@ -25,6 +28,7 @@ export class LibraryState {
     try {
       const catalog = buildCatalog(await this.api.library());
       this.catalog = catalog;
+      this.originalErrors.clear();
       this.shelf = initialShelf(catalog);
       this.status = null;
       return true;
@@ -34,6 +38,29 @@ export class LibraryState {
       return false;
     } finally {
       this.#cooldown = setTimeout(() => (this.refreshing = false), REFRESH_COOLDOWN_MS);
+    }
+  }
+
+  async setOriginal(id: number, original: Origin) {
+    const track = this.catalog?.byId.get(id);
+    if (!track?.present || !track.sha256 || !track.original || track.multiple_versions) return;
+    if (track.original === original || this.savingOriginal.has(id)) return;
+
+    this.savingOriginal.set(id, original);
+    this.originalErrors.delete(id);
+    try {
+      const saved = await this.api.setOriginal(id, {
+        sha256: track.sha256, previous: track.original, original,
+      });
+      const catalog = this.catalog;
+      if (!catalog || catalog.byId.get(id) !== track) return;
+      // All catalog indexes share this track. Invalidate filters and counts without reloading.
+      track.original = saved.original;
+      this.catalog = { ...catalog, modified: Math.max(catalog.modified, saved.modified) };
+    } catch {
+      this.originalErrors.set(id, "Nicht gespeichert. Bitte Index neu laden.");
+    } finally {
+      this.savingOriginal.delete(id);
     }
   }
 

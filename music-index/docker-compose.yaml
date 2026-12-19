@@ -15,7 +15,7 @@ services:
       - MUSIC_UI_HOST=${MUSIC_UI_HOST}
     volumes:
       - /srv/data/navidrome/music:/music:ro
-      # Writable for shopping-list edits; SQLite also needs the directory for its journal.
+      # Writable for shopping-list and original-status edits; SQLite also needs the directory for its journal.
       - /srv/data/music-index:/data
     ports:
       - "127.0.0.1:8765:8765"

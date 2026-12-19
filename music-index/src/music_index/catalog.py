@@ -233,20 +233,26 @@ def separate(db, a, b, undo=False):
         db.execute("INSERT OR IGNORE INTO separate_tracks VALUES (?,?)", (a, b))
 
 
-def mark_original(db, track_id, status, source=None, purchased_on=None):
-    if status not in {"yes", "no", "unknown"}:
+ORIGINAL_STATUSES = ("yes", "no", "unknown")
+
+
+def mark_original(db, track_id, status, source=None, purchased_on=None, *, expected=None):
+    """Optionally require the file and previous status seen by the editor."""
+    if status not in ORIGINAL_STATUSES:
         raise ValueError("Status must be yes, no or unknown")
     if purchased_on:
         purchased_on = date.fromisoformat(purchased_on).isoformat()
     with db:
         db.execute("BEGIN IMMEDIATE")
         versions = db.execute(
-            """SELECT DISTINCT sha256 FROM files JOIN paths USING(sha256)
+            """SELECT DISTINCT sha256, original FROM files JOIN paths USING(sha256)
                WHERE track_id=? AND present""",
             (track_id,),
         ).fetchall()
         if len(versions) != 1:
             raise ValueError("Expected exactly one local file version for this track")
+        if expected is not None and tuple(versions[0]) != expected:
+            raise ValueError("File or original status changed")
         db.execute(
             """UPDATE files SET original=?, source=coalesce(?,source),
                purchased_on=coalesce(?,purchased_on) WHERE sha256=?""",

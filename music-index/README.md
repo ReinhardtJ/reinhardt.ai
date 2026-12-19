@@ -9,8 +9,9 @@ a prioritized shopping list in the web UI decides what comes next.
 ## Principles
 
 - **Audio files are never modified.** The scanner reads tags and audio properties only and does not follow symlinks.
-- **The web UI only edits the shopping list.** It serves the catalog, thumbnails and indexed media
-  for playback. Everything else (scans, imports, research, merges) goes through the CLI.
+- **The web UI edits the shopping list and the original status of local files.**
+  It serves the catalog, thumbnails and indexed media for playback. Scans, imports, research and
+  merges go through the CLI.
 - **Manual decisions are final.** Reviewed research is stored with `manual=1`; later imports refuse to
   overwrite it instead of silently replacing it.
 - **No automatic merges.** Tracks are merged only on explicit request (`music merge`).
@@ -101,8 +102,12 @@ per track and album, plus the shopping list (*Beschaffung*): tracks and albums a
 details and reordered by drag and drop or the arrow buttons. Routing uses the URL hash, so filtered
 views can be bookmarked.
 
-Click the cover or note icon in a local track's library row to play or pause it. The rest of the
-row opens track details. The bottom bar keeps playback and volume controls available across pages.
+Use *Original* in the library or track drawer to mark a file as an original, a non-original or
+unknown. Changes save immediately and preserve the source and purchase date. As in the CLI,
+editing requires exactly one local file version. Identical copies count as one version.
+
+Click the cover or note icon to play or pause a local track. Click the title to open its details.
+The bottom bar keeps playback and volume controls available across pages.
 Playback uses the original file and depends on the browser's codec support. Anyone with access to
 the app can retrieve these files, including their embedded tags. Keep access private.
 
@@ -111,6 +116,7 @@ the app can retrieve these files, including their embedded tags. Keep access pri
 | `GET /health` | health check used by the container |
 | `GET /api/library` | all tracks with research, albums, editions, links, content kinds, ISRCs and the shopping list |
 | `GET /api/tracks/{id}` | one track with all paths and raw tags |
+| `PUT /api/tracks/{id}/original` | set `original` to `yes`, `no` or `unknown` with the displayed `sha256` and `previous` status |
 | `GET /api/audio/{digest}` | indexed local media by SHA-256, with byte-range support |
 | `GET /api/covers/{digest}` | embedded cover thumbnail of a file |
 | `GET /api/album-covers/{group}` | cached album cover by MusicBrainz release group |
@@ -119,8 +125,9 @@ the app can retrieve these files, including their embedded tags. Keep access pri
 | `PUT /api/procurement` | set the complete order: `{"ids": [...]}` with every entry exactly once |
 | `DELETE /api/procurement/{id}` | remove an entry |
 
-Writes require JSON and an `Origin` header matching the host, so other sites cannot trigger them
-from a browser in the tailnet. Each answers with the complete list as `{"items": [...]}`.
+Writes require an `Origin` header matching the host and use JSON for request bodies.
+Shopping-list edits return the complete list as `{"items": [...]}`. Original status edits return
+`original` and `modified`. A stale status, changed file or ambiguous version returns HTTP 409.
 
 ## Development
 
@@ -147,10 +154,10 @@ The `Dockerfile` builds the frontend in a Node stage and the Python package with
 resource with base directory `/music-index`:
 
 - read-only container, all capabilities dropped, `no-new-privileges`
-- music directory mounted read-only; database directory writable for shopping-list edits
+- music directory mounted read-only; database directory writable for shopping-list and status edits
 - bound to `127.0.0.1:8765` and published into the tailnet with `tailscale serve --https=8765`; no public route
 - set `MUSIC_UI_HOST` to the host's tailnet DNS name in Coolify
 
 Database changes (scans, imports, research) run on the host with the CLI against the database
-under `/srv/data/music-index`. The container writes only the `procurement` table. Back up the database
-before migrations or bulk imports.
+under `/srv/data/music-index`. The container writes to `procurement` and updates the original status
+in `files`. Back up the database before migrations or bulk imports.

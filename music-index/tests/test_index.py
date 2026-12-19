@@ -300,6 +300,73 @@ def test_audio_uses_only_present_unchanged_indexed_files(root, db, tmp_path):
         assert client.get(url).status_code == 404
 
 
+def test_edit_original_status(root, db, tmp_path):
+    path = song(root / "a.wav")
+    before = path.read_bytes()
+    shutil.copyfile(path, root / "copy.wav")
+    scanner.scan(db, root)
+    catalog.mark_original(db, 1, "yes", "Bandcamp", "2026-01-05")
+    own = {"Origin": "http://localhost"}
+    url = "/api/tracks/1/original"
+    with TestClient(
+        web.create_app(tmp_path / "index.db", root), base_url="http://localhost"
+    ) as client:
+        (track,) = client.get("/api/library").json()["tracks"]
+        assert not track["multiple_versions"]
+        body = {"sha256": track["sha256"], "previous": "yes", "original": "no"}
+
+        def save(data, headers=own):
+            return client.put(url, json=data, headers=headers)
+
+        assert save(body, {}).status_code == 403
+        assert save(body, {"Origin": "https://evil.example"}).status_code == 403
+        assert client.put(url, headers=own, content="{}").status_code == 415
+        for invalid in [
+            [],
+            {},
+            {**body, "source": "other"},
+            {**body, "original": []},
+            {**body, "original": "maybe"},
+            {**body, "previous": None},
+        ]:
+            assert save(invalid).status_code == 400
+        assert save({**body, "sha256": "0" * 64}).status_code == 409
+        assert save(body).json()["original"] == "no"
+        assert save({**body, "original": "unknown"}).status_code == 409
+        for previous, original in [("no", "unknown"), ("unknown", "yes")]:
+            assert save({**body, "previous": previous, "original": original}).status_code == 200
+            (updated,) = client.get("/api/library").json()["tracks"]
+            assert updated["original"] == original
+            assert updated["source"] == "Bandcamp" and updated["purchased_on"] == "2026-01-05"
+        assert path.read_bytes() == before
+
+
+def test_original_status_requires_one_present_version(root, db, tmp_path):
+    first = song(root / "a.wav")
+    second = song(root / "b.wav", title="Another")
+    scanner.scan(db, root)
+    with db:
+        catalog.merge(db, 1, 2)
+    with TestClient(
+        web.create_app(tmp_path / "index.db", root), base_url="http://localhost"
+    ) as client:
+        (track,) = client.get("/api/library").json()["tracks"]
+        assert track["multiple_versions"]
+        body = {"sha256": track["sha256"], "previous": "unknown", "original": "yes"}
+
+        def save():
+            return client.put(
+                "/api/tracks/1/original", headers={"Origin": "http://localhost"}, json=body
+            )
+
+        assert save().status_code == 409
+        first.unlink()
+        second.unlink()
+        scanner.scan(db, root, allow_empty=True)
+        assert save().status_code == 409
+        assert not db.execute("SELECT 1 FROM files WHERE original!='unknown'").fetchall()
+
+
 def test_web_edits_the_shopping_list(root, db, tmp_path):
     song(root / "a.wav")
     song(root / "b.wav", title="Anders")

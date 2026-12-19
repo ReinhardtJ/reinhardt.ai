@@ -1,10 +1,14 @@
 import axios, { type AxiosInstance } from "axios";
 import type { ExchangeRates } from "../domain/budget";
-import type { LibraryResponse, ProcurementItem, ProcurementTarget, TrackDetail } from "./types";
+import type { LibraryResponse, Origin, ProcurementItem, ProcurementTarget, TrackDetail } from "./types";
+
+type OriginalChange = { sha256: string; previous: Origin; original: Origin };
+type OriginalResult = { original: Origin; modified: number };
 
 export interface ApiClient {
   library(): Promise<LibraryResponse>;
   track(id: number): Promise<TrackDetail>;
+  setOriginal(id: number, change: OriginalChange): Promise<OriginalResult>;
   /** Shopping-list edits. Each resolves to the complete list in its new order. */
   addToList(target: ProcurementTarget): Promise<ProcurementItem[]>;
   removeFromList(id: number): Promise<ProcurementItem[]>;
@@ -21,6 +25,10 @@ export function createApiClient(http: AxiosInstance = axios.create({ baseURL: "/
     },
     async track(id) {
       const { data } = await http.get<TrackDetail>(`/tracks/${id}`);
+      return data;
+    },
+    async setOriginal(id, change) {
+      const { data } = await http.put<OriginalResult>(`/tracks/${id}/original`, change);
       return data;
     },
     async addToList(target) {

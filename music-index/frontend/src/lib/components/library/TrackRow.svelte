@@ -6,10 +6,10 @@
   import { trackCover } from "../../domain/covers";
   import { display, formatDuration } from "../../domain/format";
   import { audioLabel, type ListedTrack } from "../../domain/library";
-  import { originLabel } from "../../domain/vocabulary";
   import { useApp } from "../../state/app.svelte";
   import { playable } from "../../state/player.svelte";
   import Art from "../common/Art.svelte";
+  import OriginalStatus from "../common/OriginalStatus.svelte";
   import { TRACK_COLUMNS as col, TRACK_ROW } from "./grid";
 
   let { track }: { track: ListedTrack } = $props();
@@ -44,7 +44,7 @@
     {:else}
       <Art variant="row" src={trackCover(track)} />
     {/if}
-    <!-- Extend the details button across the row, underneath the cover button. -->
+    <!-- Extend the details button across the row, underneath the cover and status controls. -->
     <button
       type="button"
       class="min-w-0 text-left after:absolute after:inset-0"
@@ -64,6 +64,6 @@
   <span class={[col.file, track.present ? "text-lime-300" : "text-orange-300"]}
     >{track.present ? "Lokal" : "Fehlt"}</span
   >
-  <span class={col.origin}>{originLabel(track.original)}</span>
+  <div class={col.origin}><OriginalStatus {track} /></div>
   <ChevronRight class={[col.chevron, "text-zinc-400"]} />
 </div>

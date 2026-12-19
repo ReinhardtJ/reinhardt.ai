@@ -7,6 +7,6 @@ export const TRACK_COLUMNS = {
   audio: "hidden w-28 shrink-0 sm:block",
   duration: "hidden w-12 shrink-0 md:block",
   file: "hidden w-16 shrink-0 md:block",
-  origin: "hidden w-24 shrink-0 md:block",
+  origin: "w-28 shrink-0 sm:w-32",
   chevron: "size-4 shrink-0",
 };

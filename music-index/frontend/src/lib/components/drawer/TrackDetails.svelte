@@ -4,7 +4,8 @@
   import { recordingMbid, tidalLink } from "../../domain/library";
   import { useApp } from "../../state/app.svelte";
   import { formatDuration, formatNumber, formatSize, kbps } from "../../domain/format";
-  import { LINK_STATES, originLabel, tagName, TAG_NAMES } from "../../domain/vocabulary";
+  import { LINK_STATES, tagName, TAG_NAMES } from "../../domain/vocabulary";
+  import OriginalStatus from "../common/OriginalStatus.svelte";
   import DetailHeading from "./DetailHeading.svelte";
   import DetailText from "./DetailText.svelte";
   import Fields from "./Fields.svelte";
@@ -33,7 +34,6 @@
 
   const availability = $derived({
     Datei: t.present ? "Lokal vorhanden" : "Fehlt lokal",
-    Original: originLabel(t.original),
     ...(t.source ? { Quelle: t.source } : {}),
     ...(t.purchased_on ? { Kaufdatum: t.purchased_on } : {}),
   });
@@ -78,6 +78,10 @@
   <Fields data={identifiers} />
 {/if}
 <DetailHeading>Verfügbarkeit</DetailHeading>
+<div class="grid grid-cols-5 items-center gap-3 border-b border-zinc-800 py-2 text-sm">
+  <span class="col-span-2 text-zinc-400">Original</span>
+  <div class="col-span-3"><OriginalStatus track={t} /></div>
+</div>
 <Fields data={availability} />
 {#if t.playlists.length}
   <Playlists playlists={t.playlists} />

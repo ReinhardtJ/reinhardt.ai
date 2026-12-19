@@ -1,4 +1,4 @@
-/** Shapes of the read-only JSON API served by `music_index.web`. */
+/** Shapes of the JSON API served by `music_index.web`. */
 
 export type Origin = "yes" | "no" | "unknown";
 
@@ -35,6 +35,7 @@ export interface Track {
   path: string | null;
   sha256: string | null;
   original: Origin | null;
+  multiple_versions?: boolean;
   source: string | null;
   purchased_on: string | null;
   album_artist: string | null;

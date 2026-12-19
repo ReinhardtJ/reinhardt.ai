@@ -75,7 +75,7 @@ def scan(
 
 @app.command()
 def ui(port: int = typer.Option(8765, min=1, max=65535)):
-    """Serve the read-only dashboard locally or in a container."""
+    """Serve the dashboard with shopping-list and original-status editing."""
     import uvicorn
 
     from .web import create_app

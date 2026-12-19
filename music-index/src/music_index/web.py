@@ -1,11 +1,11 @@
 """Local catalog browser. Serve thumbnails and indexed media for playback.
 
-The only writes are shopping-list edits, accepted from the app's own origin."""
+Shopping-list and original-status edits are accepted from the app's own origin."""
 
 import base64
 import sqlite3
 import stat
-from contextlib import closing
+from contextlib import closing, contextmanager
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
@@ -46,13 +46,24 @@ def reader(path: Path):
     return db
 
 
+@contextmanager
 def writer(path: Path):
-    """Short write transaction on an existing, migrated index."""
-    db = sqlite3.connect(path, timeout=5, isolation_level=None)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA foreign_keys=ON")
-    db.execute("BEGIN IMMEDIATE")
-    return db
+    """Write access to an existing, migrated index. Each edit starts its own transaction."""
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        if db.execute("PRAGMA user_version").fetchone()[0] < 6:
+            raise HTTPException(503)
+        yield db
+
+
+async def json_body(request):
+    if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
+        raise HTTPException(415)
+    try:
+        return await request.json()
+    except ValueError as exc:
+        raise HTTPException(400) from exc
 
 
 def same_origin(request):
@@ -143,6 +154,15 @@ def create_app(database: Path, music: Path, tailnet_host: str = "", ui: Path = U
     def library(request):
         with closing(reader(database)) as db:
             rows = list(catalog.library(db))
+            multiple = {
+                row[0]
+                for row in db.execute(
+                    """SELECT track_id FROM files JOIN paths USING(sha256) WHERE present
+                       GROUP BY track_id HAVING count(DISTINCT sha256)>1"""
+                )
+            }
+            for track in rows:
+                track["multiple_versions"] = track["id"] in multiple
             return JSONResponse(
                 {
                     "tracks": rows,
@@ -153,17 +173,37 @@ def create_app(database: Path, music: Path, tailnet_host: str = "", ui: Path = U
                 headers=HEADERS,
             )
 
+    def edit_original(track_id, body):
+        with writer(database) as db:
+            catalog.mark_original(
+                db, track_id, body["original"], expected=(body["sha256"], body["previous"])
+            )
+        return JSONResponse(
+            {"original": body["original"], "modified": database.stat().st_mtime}, headers=HEADERS
+        )
+
+    async def change_original(request):
+        same_origin(request)
+        body = await json_body(request)
+        if (
+            not isinstance(body, dict)
+            or body.keys() != {"sha256", "previous", "original"}
+            or not isinstance(body["sha256"], str)
+            or len(body["sha256"]) != 64
+            or body["previous"] not in catalog.ORIGINAL_STATUSES
+            or body["original"] not in catalog.ORIGINAL_STATUSES
+        ):
+            raise HTTPException(400)
+        try:
+            return await run_in_threadpool(edit_original, request.path_params["id"], body)
+        except ValueError as exc:
+            raise HTTPException(409) from exc
+
     def edit_list(change):
-        with closing(writer(database)) as db:
-            try:
-                if db.execute("PRAGMA user_version").fetchone()[0] < 6:
-                    raise HTTPException(503)
-                change(db)
-                result = procurement.items(db)
-                db.execute("COMMIT")
-            except BaseException:
-                db.execute("ROLLBACK")
-                raise
+        with writer(database) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            change(db)
+            result = procurement.items(db)
         return JSONResponse({"items": result}, headers=HEADERS)
 
     async def change_list(request):
@@ -172,13 +212,7 @@ def create_app(database: Path, music: Path, tailnet_host: str = "", ui: Path = U
             entry = request.path_params["id"]
             change = lambda db: procurement.remove(db, entry)
         else:
-            if not request.headers.get("content-type", "").startswith("application/json"):
-                raise HTTPException(415)
-            try:
-                body = await request.json()
-            except ValueError as exc:
-                raise HTTPException(400) from exc
-            change = list_change(request.method, body)
+            change = list_change(request.method, await json_body(request))
         try:
             return await run_in_threadpool(edit_list, change)
         except LookupError as exc:
@@ -262,6 +296,7 @@ def create_app(database: Path, music: Path, tailnet_host: str = "", ui: Path = U
             Route("/api/library", library),
             Route("/api/exchange-rates", exchange_rates),
             Route("/api/tracks/{id:int}", detail),
+            Route("/api/tracks/{id:int}/original", change_original, methods=["PUT"]),
             Route("/api/procurement", change_list, methods=["POST", "PUT"]),
             Route("/api/procurement/{id:int}", change_list, methods=["DELETE"]),
             Route("/api/album-covers/{group:uuid}", album_cover),
