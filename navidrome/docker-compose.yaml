@@ -10,6 +10,8 @@ services:
       - TZ=Europe/Berlin
       - ND_LASTFM_APIKEY=${LASTFM_APIKEY}
       - ND_LASTFM_SECRET=${LASTFM_SECRET}
+      # Keep plugin packages separate from writable state under /data/plugins.
+      - ND_PLUGINS_FOLDER=/opt/plugins
       # consistent SQLite copies for the nightly restic backup (04:00)
       - ND_BACKUP_PATH=/data/backup
       - ND_BACKUP_SCHEDULE=30 3 * * *
@@ -18,7 +20,7 @@ services:
       - /srv/data/navidrome/data:/data
       - /srv/data/navidrome/music:/music:ro
       # Coolify must preserve the repository so the plugin packages are available at runtime.
-      - ./plugins:/data/plugins:ro
+      - ./plugins:/opt/plugins:ro
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4533/ping"]
       interval: 30s

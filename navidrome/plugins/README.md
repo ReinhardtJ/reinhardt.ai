@@ -1,8 +1,10 @@
 # Navidrome plugins
 
 Coolify deploys from `/navidrome` with **Preserve repository during deployment** enabled.
-Compose mounts this directory read-only at `/data/plugins`. Navidrome stores permissions,
-settings and playlists in its persistent data directory.
+Compose mounts this directory read-only at `/opt/plugins` and sets `ND_PLUGINS_FOLDER`
+to that path. Keep `/data/plugins` writable. NaviBeat creates its key-value store under
+`/data/plugins/navibeat-mixes` when enabled. The store, permissions, settings and
+playlists persist under `/data`.
 
 ## NaviBeat Mixes 0.9.35
 
@@ -17,5 +19,7 @@ and update the package, checksum and source links together. Keep the filename
 `navibeat-mixes.ndp` so Navidrome retains the plugin's identity.
 
 After first deployment or a package change, open **Settings → Plugins → NaviBeat Mixes**,
-review permissions, select the intended accounts and enable the plugin. Wrapped sharing
-is off by default. Mixes with fewer than ten eligible songs are skipped by default.
+review permissions, select the intended accounts and enable the plugin. On Navidrome
+0.65.0, the CLI's `plugin edit --users` needs the user ID from `navidrome user list`.
+It accepts a username but NaviBeat then finds no users. Wrapped sharing is off by
+default. Mixes with fewer than ten eligible songs are skipped by default.
