@@ -17,6 +17,8 @@ services:
     volumes:
       - /srv/data/navidrome/data:/data
       - /srv/data/navidrome/music:/music:ro
+      # Coolify must preserve the repository so the plugin packages are available at runtime.
+      - ./plugins:/data/plugins:ro
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4533/ping"]
       interval: 30s

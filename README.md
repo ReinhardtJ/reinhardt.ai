@@ -24,7 +24,9 @@ into the tailnet with `tailscale serve`.
 - **Routing and TLS:** Coolify's Traefik proxy. Domains are declared as Traefik labels in each compose file;
   the domain field in Coolify stays empty. Certificates come from Let's Encrypt (`certresolver=letsencrypt`).
 - **Data:** bind mounts under `/srv/data/<service>`, outside of this repo.
-- **Config files:** baked into images via a `Dockerfile` (Coolify does not copy repo files for relative bind mounts).
+- **Config files:** baked into images via a `Dockerfile`. Navidrome uses the official image and mounts
+  [plugins from Git](navidrome/plugins/) read-only. Enable **Preserve repository during deployment**
+  in Coolify under General → Build pipeline for this resource.
 - **Health:** every service has a healthcheck, Coolify shows healthy/unhealthy and notifies via Telegram.
 - **Backups:** Backrest runs restic nightly at 04:00 (prune/check weekly). Immich and Navidrome write consistent
   database dumps before that (Immich: daily DB dump into `library/backups`, Navidrome: 03:30),
