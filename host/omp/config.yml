@@ -1,0 +1,37 @@
+tools:
+  approvalMode: always-ask
+  approval:
+    eval: prompt
+    task: prompt
+  restrictedFolders:
+    - ~/.ssh
+    - ~/.claude
+    - ~/.codex
+    - ~/.docker
+    - /data/coolify
+    - /srv/backrest
+
+bash:
+  gitGuard: true
+  patterns:
+    # First match wins. Anything not listed asks because of always-ask;
+    # explicit prompts keep asking even after "approve bash for this session".
+    - { match: "sudo *", approval: deny }
+    - { match: "docker system prune*", approval: deny }
+    - { match: "docker volume rm*", approval: deny }
+    - { match: "docker volume remove*", approval: deny }
+    - { match: "docker volume prune*", approval: deny }
+    - { match: "docker ps", approval: allow }
+    - { match: "docker ps -a", approval: allow }
+    - { match: "git status", approval: allow }
+    - { match: "git status -sb", approval: allow }
+    - { match: "uptime", approval: allow }
+    - { match: "df -h", approval: allow }
+    - { match: "free -h", approval: allow }
+    - { match: "tailscale status", approval: allow }
+    - { match: "docker *", approval: prompt }
+    - { match: "rm *", approval: prompt }
+    - { match: "mv *", approval: prompt }
+    - { match: "git commit*", approval: prompt }
+    - { match: "git push*", approval: prompt }
+    - { match: "systemctl *", approval: prompt }

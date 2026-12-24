@@ -17,6 +17,10 @@ Everything except secrets is declared in this repo; Coolify only points at it.
 Management and private UIs (Coolify dashboard, Backrest, Music Index) are never public: they listen on `127.0.0.1` and are published
 into the tailnet with `tailscale serve`.
 
+**omp and Tern** run directly on the host as the login user, not in Coolify, because omp manages the server itself.
+Tern (UDP 8376, tailnet address only) serves omp and shell sessions to the Tern apps; Tailscale SSH works as well.
+Setup and approval rules are in `host/omp/`.
+
 `archive/` holds retired stacks (AFFiNE, Khoj) for reference. They are not deployed.
 
 ## How it fits together
@@ -47,6 +51,8 @@ into the tailnet with `tailscale serve`.
    restore `/srv/data` and `/data/coolify/backups` from the latest snapshot.
 7. For each service create a Coolify resource: *Git repository* (public, this repo, branch `master`),
    build pack *Docker Compose*, *Build settings → Base directory* `/<service>`, no domain. Set the secrets below, deploy.
+8. omp and Tern: `bash host/omp/setup.sh` as the login user, then `sudo loginctl enable-linger <user>`.
+   Start `omp` and log in to a model provider, pair a phone with `tern remote pair`.
 
 ## Secrets (stored in the password manager, set in Coolify / Backrest UI)
 
