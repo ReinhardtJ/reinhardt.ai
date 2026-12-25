@@ -37,7 +37,7 @@ def test_playlist_import(tmp_path):
         "entries": [track, unavailable, track],
     }
     with closing(connect(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
         assert import_playlist(db, snapshot)["new_tracks"] == 1
         assert import_playlist(db, snapshot)["new_tracks"] == 0
         with pytest.raises(ValueError):
@@ -54,3 +54,62 @@ def test_playlist_import(tmp_path):
         assert len(list(library(db))) == 2
         assert [p["platform"] for p in next(library(db))["playlists"]] == ["Test", "Other", "Other"]
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_added_at_migration_and_reimport(tmp_path):
+    path = tmp_path / "test.db"
+
+    def entry(key, **extra):
+        url = f"https://example.org/{key}"
+        return {"external_id": key, "url": url, "title": key, **extra}
+
+    def load(db, *entries):
+        import_playlist(
+            db,
+            {
+                "platform": "Test",
+                "external_id": "list",
+                "name": "List",
+                "url": "https://example.org",
+                "count": len(entries),
+                "entries": list(entries),
+            },
+        )
+
+    def dates(db):
+        return [
+            tuple(row)
+            for row in db.execute(
+                """SELECT e.external_id, pe.added_at FROM playlist_entries pe
+                   JOIN external_tracks e ON e.id=pe.external_track_id ORDER BY pe.position"""
+            )
+        ]
+
+    with closing(connect(path, create=True)) as db:
+        load(db, entry("a"), entry("b"))
+        db.executescript("""
+            ALTER TABLE playlist_entries DROP COLUMN added_at;
+            PRAGMA user_version=6;
+        """)
+    with closing(connect(path)) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert dates(db) == [("a", None), ("b", None)]
+
+        load(db, entry("a", added_at="2024-05-01T12:00:00+02:00"), entry("b"))
+        first = "2024-05-01T10:00:00Z"
+        assert dates(db) == [("a", first), ("b", None)]
+
+        # Known dates follow the track through a reorder without dates.
+        load(db, entry("b"), entry("a", added_at=None))
+        assert dates(db) == [("b", None), ("a", first)]
+
+        for invalid in ("yesterday", "2024-05-01T12:00:00", 5):
+            with pytest.raises(ValueError):
+                load(db, entry("a", added_at=invalid))
+        assert dates(db) == [("b", None), ("a", first)]
+
+        # The platform's date wins; a repeated track does not inherit an ambiguous one.
+        load(db, entry("a", added_at="2025-01-01T00:00:00.123Z"))
+        assert dates(db) == [("a", "2025-01-01T00:00:00Z")]
+        load(db, entry("a"), entry("a"))
+        assert dates(db) == [("a", None), ("a", None)]

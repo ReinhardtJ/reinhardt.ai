@@ -1,6 +1,8 @@
 """Import one complete, ordered playlist snapshot in a single transaction."""
 
 import json
+from collections import Counter
+from datetime import UTC, datetime
 
 from .text import folded
 
@@ -10,6 +12,17 @@ def required(data, key):
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"Missing or invalid {key}")
     return value.strip()
+
+
+def added_at(item):
+    """Normalize the optional platform timestamp to UTC seconds."""
+    value = item.get("added_at")
+    if value is None:
+        return None
+    moment = datetime.fromisoformat(value) if isinstance(value, str) else None
+    if moment is None or moment.tzinfo is None:
+        raise ValueError("added_at must be an ISO 8601 time with time zone")
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def resolve(db, platform, playlist_id, item):
@@ -76,10 +89,25 @@ def import_playlist(db, snapshot):
                name=excluded.name,url=excluded.url RETURNING id""",
             (platform, playlist_id, name, url),
         ).fetchone()[0]
+        resolved = [resolve(db, platform, playlist_id, item) for item in entries]
+        new = sum(created for _, created in resolved)
+        # A snapshot without dates keeps known ones, unless a repeated track makes them ambiguous.
+        known = dict(
+            db.execute(
+                """SELECT external_track_id, min(added_at) FROM playlist_entries
+                   WHERE playlist_id=? GROUP BY external_track_id HAVING count(*)=1""",
+                (key,),
+            ).fetchall()
+        )
+        occurrences = Counter(external for external, _ in resolved)
         db.execute("DELETE FROM playlist_entries WHERE playlist_id=?", (key,))
-        new = 0
-        for position, item in enumerate(entries, 1):
-            external, created = resolve(db, platform, playlist_id, item)
-            new += created
-            db.execute("INSERT INTO playlist_entries VALUES (?,?,?)", (key, position, external))
+        for position, (item, (external, _)) in enumerate(zip(entries, resolved, strict=True), 1):
+            added = added_at(item)
+            if added is None and occurrences[external] == 1:
+                added = known.get(external)
+            db.execute(
+                """INSERT INTO playlist_entries(playlist_id,position,external_track_id,added_at)
+                   VALUES (?,?,?,?)""",
+                (key, position, external, added),
+            )
     return {"playlist_id": key, "entries": len(entries), "new_tracks": new}

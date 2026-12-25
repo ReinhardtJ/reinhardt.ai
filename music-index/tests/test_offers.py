@@ -72,7 +72,7 @@ def test_preview_is_read_only_even_before_migration(database, tmp_path, monkeypa
     assert CliRunner().invoke(app, args).exit_code == 0
     assert database.execute("pragma user_version").fetchone()[0] == 4
     assert CliRunner().invoke(app, [*args, "--apply"]).exit_code == 0
-    assert database.execute("pragma user_version").fetchone()[0] == 6
+    assert database.execute("pragma user_version").fetchone()[0] == 7
     with database:
         apply_offers(database, batch())
     data = collection(database)

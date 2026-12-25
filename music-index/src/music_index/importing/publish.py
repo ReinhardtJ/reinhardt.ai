@@ -147,7 +147,7 @@ def execute_many(db_path, root, albums, *, apply):
         raise ValueError("Set MUSIC_PATH to a directory and DATABASE_PATH outside it")
     mode = "rw" if apply else "ro"
     with closing(sqlite3.connect(db_path.as_uri() + "?mode=" + mode, uri=True, timeout=15)) as db:
-        if db.execute("PRAGMA user_version").fetchone()[0] != 6:
+        if db.execute("PRAGMA user_version").fetchone()[0] != 7:
             raise ValueError("Run music scan to initialize or update the catalog first")
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")

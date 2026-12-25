@@ -44,7 +44,7 @@ tests/                pytest suite
 |---|---|
 | `tracks` | one entry per recording, with title, artist, album and free-form `notes` |
 | `files`, `paths`, `tags` | local files (by SHA-256), their paths and raw tags |
-| `playlists`, `playlist_entries`, `external_tracks` | imported playlists in order, and the platform entries behind them |
+| `playlists`, `playlist_entries`, `external_tracks` | imported playlists in order with the date each track was added (`added_at`, if known), and the platform entries behind them |
 | `separate_tracks` | pairs confirmed as different recordings |
 | `track_metadata` | content kind (song, DJ mix, radio show, …), canonical title, version, genre |
 | `track_identifiers` | MusicBrainz recording, ISRC, Deezer ID and `based_on` (the original behind a cover, remix or Nightcore upload) |
@@ -86,6 +86,10 @@ uv run music ui                            # dashboard on http://127.0.0.1:8765
 ```
 
 Commands that change data preview first where possible; see `music <command> --help`.
+
+Playlist snapshot entries may carry `added_at`, the ISO 8601 time with time zone at which the platform
+says the track was added to the playlist. It is stored in UTC. Importing a snapshot without it keeps
+known dates, except for tracks that appear more than once in the playlist.
 
 ## Web UI and API
 
