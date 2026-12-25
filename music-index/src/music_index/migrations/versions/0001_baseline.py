@@ -1,3 +1,16 @@
+"""Schema of the hand-written migrations up to version 6.
+
+Every statement skips objects that exist, so this creates a new catalog and also completes
+databases from schema versions 1 to 6 (PRAGMA user_version), which had no Alembic revision.
+Frozen: change the schema in a new revision, never here.
+"""
+
+from alembic import op
+
+revision = "0001"
+down_revision = None
+
+SCHEMA = """
 CREATE TABLE IF NOT EXISTS tracks (
     id INTEGER PRIMARY KEY,
     title TEXT,
@@ -104,7 +117,6 @@ CREATE TABLE IF NOT EXISTS playlist_entries (
     playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
     position INTEGER NOT NULL CHECK(position > 0),
     external_track_id INTEGER NOT NULL REFERENCES external_tracks(id),
-    added_at TEXT, -- when the platform says it was added (UTC), NULL if unknown
     PRIMARY KEY(playlist_id, position)
 );
 CREATE INDEX IF NOT EXISTS entry_track ON playlist_entries(external_track_id);
@@ -275,4 +287,15 @@ CREATE TABLE IF NOT EXISTS procurement (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS procurement_track ON procurement(track_id) WHERE track_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS procurement_album ON procurement(album_id) WHERE album_id IS NOT NULL;
-PRAGMA user_version = 7;
+"""
+
+
+def upgrade():
+    connection = op.get_bind()
+    for statement in SCHEMA.split(";\n"):
+        if statement.strip():
+            connection.exec_driver_sql(statement)
+
+
+def downgrade():
+    raise NotImplementedError("Restore a backup instead")

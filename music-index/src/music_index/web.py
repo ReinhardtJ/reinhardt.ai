@@ -3,9 +3,8 @@
 Shopping-list and original-status edits are accepted from the app's own origin."""
 
 import base64
-import sqlite3
 import stat
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
@@ -15,6 +14,8 @@ from urllib.parse import urlsplit
 import mutagen
 from mutagen.flac import Picture
 from PIL import Image, ImageOps
+from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
@@ -23,9 +24,11 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import catalog, enrichment, procurement
+from . import catalog, enrichment, models, procurement
+from .database import is_current, open_engine
 from .exchange import ExchangeRates
 from .metadata import MEDIA_TYPES
+from .models import File, FilePath
 
 # Built by the Svelte project in /frontend (npm run build). Hashed bundles live in ui/assets.
 UI = Path(__file__).with_name("ui")
@@ -36,25 +39,6 @@ HEADERS = {
     "Cross-Origin-Resource-Policy": "same-origin",
     "Cache-Control": "no-store",
 }
-
-
-def reader(path: Path):
-    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA query_only=ON")
-    db.execute("BEGIN")
-    return db
-
-
-@contextmanager
-def writer(path: Path):
-    """Write access to an existing, migrated index. Each edit starts its own transaction."""
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True)) as db:
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys=ON")
-        if db.execute("PRAGMA user_version").fetchone()[0] < 6:
-            raise HTTPException(503)
-        yield db
 
 
 async def json_body(request):
@@ -125,17 +109,27 @@ def create_app(database: Path, music: Path, tailnet_host: str = "", ui: Path = U
         hosts.append(tailnet_host)
 
     rates = ExchangeRates()
+    readonly = open_engine(database)
+    writable = open_engine(database, "rw")
+
+    @contextmanager
+    def writer():
+        """One write transaction on an existing index that the CLI has already upgraded."""
+        with writable.begin() as db:
+            if not is_current(db):
+                raise HTTPException(503)
+            yield db
 
     def exchange_rates(request):
         return JSONResponse(rates.get(), headers=HEADERS)
 
     def health(request):
         try:
-            with closing(reader(database)) as db:
-                db.execute("SELECT id FROM library LIMIT 1").fetchone()
+            with readonly.connect() as db:
+                db.execute(select(models.library.c.id).limit(1)).first()
             if not music.is_dir():
                 raise HTTPException(503)
-        except sqlite3.Error as exc:
+        except SQLAlchemyError as exc:
             raise HTTPException(503) from exc
         return Response(status_code=204, headers=HEADERS)
 
@@ -152,15 +146,17 @@ def create_app(database: Path, music: Path, tailnet_host: str = "", ui: Path = U
         return FileResponse(path, headers=headers)
 
     def library(request):
-        with closing(reader(database)) as db:
+        with readonly.connect() as db:
             rows = list(catalog.library(db))
-            multiple = {
-                row[0]
-                for row in db.execute(
-                    """SELECT track_id FROM files JOIN paths USING(sha256) WHERE present
-                       GROUP BY track_id HAVING count(DISTINCT sha256)>1"""
+            multiple = set(
+                db.scalars(
+                    select(File.track_id)
+                    .join(FilePath)
+                    .where(FilePath.present == 1)
+                    .group_by(File.track_id)
+                    .having(func.count(File.sha256.distinct()) > 1)
                 )
-            }
+            )
             for track in rows:
                 track["multiple_versions"] = track["id"] in multiple
             return JSONResponse(
@@ -174,7 +170,7 @@ def create_app(database: Path, music: Path, tailnet_host: str = "", ui: Path = U
             )
 
     def edit_original(track_id, body):
-        with writer(database) as db:
+        with writer() as db:
             catalog.mark_original(
                 db, track_id, body["original"], expected=(body["sha256"], body["previous"])
             )
@@ -200,8 +196,7 @@ def create_app(database: Path, music: Path, tailnet_host: str = "", ui: Path = U
             raise HTTPException(409) from exc
 
     def edit_list(change):
-        with writer(database) as db, db:
-            db.execute("BEGIN IMMEDIATE")
+        with writer() as db:
             change(db)
             result = procurement.items(db)
         return JSONResponse({"items": result}, headers=HEADERS)
@@ -221,10 +216,13 @@ def create_app(database: Path, music: Path, tailnet_host: str = "", ui: Path = U
             raise HTTPException(409) from exc
 
     def detail(request):
-        with closing(reader(database)) as db:
-            row = db.execute(
-                "SELECT id,sha256 FROM library WHERE id=?", (request.path_params["id"],)
-            ).fetchone()
+        with readonly.connect() as db:
+            view = models.library.c
+            row = (
+                db.execute(select(view.id, view.sha256).where(view.id == request.path_params["id"]))
+                .mappings()
+                .first()
+            )
             if not row:
                 raise HTTPException(404)
             return JSONResponse(catalog.details(db, row), headers=HEADERS)
@@ -242,28 +240,31 @@ def create_app(database: Path, music: Path, tailnet_host: str = "", ui: Path = U
         )
 
     def indexed_file(digest, *, require_cover=False):
-        with closing(reader(database)) as db:
-            row = db.execute(
-                """SELECT path, size_bytes, mtime_ns, is_video FROM paths JOIN files USING(sha256)
-                   WHERE sha256=? AND present=1 AND error IS NULL AND (NOT ? OR has_cover=1)
-                   ORDER BY path LIMIT 1""",
-                (digest, require_cover),
-            ).fetchone()
+        with readonly.connect() as db:
+            files = (
+                select(FilePath.path, File.size_bytes, FilePath.mtime_ns, File.is_video)
+                .join(File)
+                .where(FilePath.sha256 == digest, FilePath.present == 1, File.error.is_(None))
+                .order_by(FilePath.path)
+            )
+            if require_cover:
+                files = files.where(File.has_cover == 1)
+            row = db.execute(files).first()
         if not row:
             raise HTTPException(404)
         try:
-            path = music / row["path"]
+            path = music / row.path
             if not path.is_relative_to(music) or path.resolve(strict=True) != path:
                 raise HTTPException(404)
             st = path.stat()
         except (OSError, ValueError, RuntimeError) as exc:
             raise HTTPException(404) from exc
         if not stat.S_ISREG(st.st_mode) or (st.st_size, st.st_mtime_ns) != (
-            row["size_bytes"],
-            row["mtime_ns"],
+            row.size_bytes,
+            row.mtime_ns,
         ):
             raise HTTPException(404)
-        return path, st, row["is_video"]
+        return path, st, row.is_video
 
     def audio(request):
         path, st, video = indexed_file(request.path_params["digest"])

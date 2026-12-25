@@ -2,14 +2,13 @@
 
 import os
 import shutil
-import sqlite3
 import tempfile
 from collections import Counter
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from pathlib import Path
 
+from ..database import copy, is_current, open_engine
 from ..metadata import CHECKED
-from ..text import folded
 from ..web import embedded_image
 from . import sha256
 from .index import record
@@ -34,9 +33,9 @@ def _files():
         if source.stat().st_dev != root.stat().st_dev:
             # Cache files and archived receipts may live on a different device.
             with tempfile.TemporaryDirectory(dir=root) as staging:
-                copy = Path(staging) / "transfer.part"
-                shutil.copyfile(source, copy)
-                place(copy, root, relative, mode)
+                transfer = Path(staging) / "transfer.part"
+                shutil.copyfile(source, transfer)
+                place(transfer, root, relative, mode)
             return
         source.chmod(mode)
         inode = source.stat()
@@ -58,15 +57,12 @@ def _files():
         raise
 
 
-def _backup(db, directory):
+def _backup(db_path):
     with tempfile.NamedTemporaryFile(
-        dir=directory, prefix="before-import-", suffix=".db", delete=False
+        dir=db_path.parent, prefix="before-import-", suffix=".db", delete=False
     ) as file:
         path = Path(file.name)
-    with closing(sqlite3.connect(path)) as copy:
-        db.backup(copy)
-        if copy.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-            raise ValueError("Invalid catalog backup")
+    copy(db_path, path)
     return path
 
 
@@ -141,23 +137,14 @@ def execute(db_path, root, album, *, apply):
     return execute_many(db_path, root, [album], apply=apply)
 
 
-def execute_many(db_path, root, albums, *, apply):
-    """Validate all inputs against one snapshot and publish in one transaction."""
-    if not root.is_dir() or db_path.is_relative_to(root):
-        raise ValueError("Set MUSIC_PATH to a directory and DATABASE_PATH outside it")
-    mode = "rw" if apply else "ro"
-    with closing(sqlite3.connect(db_path.as_uri() + "?mode=" + mode, uri=True, timeout=15)) as db:
-        if db.execute("PRAGMA user_version").fetchone()[0] != 7:
-            raise ValueError("Run music scan to initialize or update the catalog first")
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys=ON")
-        version = db.execute("PRAGMA data_version").fetchone()[0]
-        batches = []
-        summaries = []
-        with closing(sqlite3.connect(":memory:")) as preview:
-            db.backup(preview)
-            preview.row_factory = sqlite3.Row
-            preview.execute("PRAGMA foreign_keys=ON")
+def _rehearse(db_path, root, albums):
+    """Plan and record against a copy of the catalog."""
+    batches = []
+    summaries = []
+    with tempfile.TemporaryDirectory() as temp:
+        path = Path(temp) / "preview.db"
+        copy(db_path, path)
+        with open_engine(path, "rw").begin() as preview:
             for album in albums:
                 entries = plan(preview, root, album)
                 if len({e.path for e in entries}) != len(entries):
@@ -168,29 +155,34 @@ def execute_many(db_path, root, albums, *, apply):
                     continue
                 expected = record(preview, album, entries)
                 batches.append((album, entries, detail, expected))
-        summary = (
-            summaries[0]
-            if len(summaries) == 1
-            else {
-                "applied": False,
-                "albums": summaries,
-                "counts": dict(sum((Counter(s["counts"]) for s in summaries), Counter())),
-            }
-        )
-        if not apply or not batches:
+    if len(summaries) == 1:
+        return summaries[0], batches
+    counts = sum((Counter(s["counts"]) for s in summaries), Counter())
+    return {"applied": False, "albums": summaries, "counts": dict(counts)}, batches
+
+
+def execute_many(db_path, root, albums, *, apply):
+    """Validate all inputs against one snapshot and publish in one transaction."""
+    if not root.is_dir() or db_path.is_relative_to(root):
+        raise ValueError("Set MUSIC_PATH to a directory and DATABASE_PATH outside it")
+    with open_engine(db_path).connect() as db:
+        if not is_current(db):
+            raise ValueError("Run music scan to initialize or update the catalog first")
+    if not apply:
+        summary, _ = _rehearse(db_path, root, albums)
+        return summary
+    # The write lock covers the rehearsal, so the catalog cannot change before publication.
+    with _files() as place, open_engine(db_path, "rw").begin() as db:
+        summary, batches = _rehearse(db_path, root, albums)
+        if not batches:
             return summary
         if albums[0].tracks[0].path.stat().st_dev != root.stat().st_dev:
             raise ValueError("Set MUSIC_IMPORT_TMP to a private directory on the music filesystem")
-        backup = _backup(db, db_path.parent)
-        db.create_function("fold", 1, lambda s: folded(s or ""), deterministic=True)
-        with _files() as place, db:
-            db.execute("BEGIN IMMEDIATE")
-            if db.execute("PRAGMA data_version").fetchone()[0] != version:
-                raise ValueError("Catalog changed during import. Retry.")
-            for album, entries, detail, expected in batches:
-                _publish(db_path, root, album, entries, detail, place)
-                result = record(db, album, entries, root)
-                if result != expected:
-                    raise ValueError("Catalog identities changed during import")
-                detail.update(applied=True, **result)
-        return dict(summary, applied=True, backup=str(backup))
+        backup = _backup(db_path)
+        for album, entries, detail, expected in batches:
+            _publish(db_path, root, album, entries, detail, place)
+            result = record(db, album, entries, root)
+            if result != expected:
+                raise ValueError("Catalog identities changed during import")
+            detail.update(applied=True, **result)
+    return dict(summary, applied=True, backup=str(backup))

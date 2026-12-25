@@ -3,23 +3,23 @@
 import html
 import json
 import shutil
-import sqlite3
 import subprocess
 import wave
-from contextlib import closing
 from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo
 
 import pytest
+from helpers import open_catalog, sql
+from helpers import run as call
 from mutagen.id3 import TALB, TIT2, TPE1, TRCK
 from mutagen.wave import WAVE
 from PIL import Image
+from sqlalchemy.exc import IntegrityError
 from typer.testing import CliRunner
 
 from music_index import catalog, scanner
 from music_index.cli import app
-from music_index.database import connect
 from music_index.importing import bandcamp, lookup, publish
 from music_index.importing.media import audio_digest
 
@@ -59,7 +59,7 @@ def env(tmp_path, monkeypatch):
     folder = tmp_path / "music"
     folder.mkdir()
     database = tmp_path / "catalog.db"
-    connect(database, create=True).close()
+    open_catalog(database, create=True)
     monkeypatch.setenv("DATABASE_PATH", str(database))
     monkeypatch.setenv("MUSIC_PATH", str(folder))
     for k in ("MUSIC_IMPORT_TMP", "MUSIC_FFMPEG", "TIDAL_CLIENT_ID", "TIDAL_CLIENT_SECRET"):
@@ -78,10 +78,10 @@ def result(output):
 
 
 def seed(db):
-    tid = db.execute(
-        "INSERT INTO tracks(title,artist,notes) VALUES ('First','Artist','keep')"
-    ).lastrowid
-    db.execute(
+    tid = db.exec_driver_sql(
+        "INSERT INTO tracks(title,artist,notes) VALUES ('First','Artist','keep') RETURNING id"
+    ).scalar()
+    db.exec_driver_sql(
         """INSERT INTO external_tracks(track_id,title,artist,platform,external_id,duration_seconds)
                     VALUES(?,'First','Artist','Example',?,1)""",
         (tid, str(tid)),
@@ -92,8 +92,8 @@ def seed(db):
 def test_preview_apply_repeat_scan(env):
     music, path, z = env
     before = z.read_bytes()
-    with closing(connect(path)) as db, db:
-        tid = seed(db)
+    db = open_catalog(path)
+    tid = call(db, seed)
     old = path.read_bytes()
     preview = result(run(z))
     assert preview["counts"] == {"create": 1, "attach": 1}
@@ -103,19 +103,19 @@ def test_preview_apply_repeat_scan(env):
     assert (music / "Artist/Spring/cover.png").is_file()
     assert len(list(music.rglob("*.wav"))) == 2 and not list(music.rglob("*.pdf"))
     assert z.read_bytes() == before
-    with closing(connect(Path(saved["backup"]))) as old_db:
-        assert catalog.stats(old_db)["local"] == 0
-    with closing(connect(path)) as db:
-        records = list(catalog.library(db))
-        assert len(records) == 2
-        assert records[0]["id"] == tid and records[0]["notes"] == "keep"
-        assert all(
-            t["present"] and t["original"] == "yes" and t["purchased_on"] == "2025-01-03"
-            for t in records
-        )
-        assert db.execute("SELECT COUNT(*) FROM albums").fetchone()[0] == 1
-        assert db.execute("SELECT COUNT(*) FROM release_tracks WHERE verified").fetchone()[0] == 2
-        assert scanner.scan(db, music)["hashed"] == 0
+    old_db = open_catalog(Path(saved["backup"]))
+    assert call(old_db, catalog.stats)["local"] == 0
+    db = open_catalog(path)
+    records = call(db, catalog.library)
+    assert len(records) == 2
+    assert records[0]["id"] == tid and records[0]["notes"] == "keep"
+    assert all(
+        t["present"] and t["original"] == "yes" and t["purchased_on"] == "2025-01-03"
+        for t in records
+    )
+    assert sql(db, "SELECT COUNT(*) FROM albums")[0][0] == 1
+    assert sql(db, "SELECT COUNT(*) FROM release_tracks WHERE verified")[0][0] == 2
+    assert call(db, scanner.scan, music)["hashed"] == 0
     old = path.read_bytes()
     assert result(run(z, "--apply"))["counts"] == {"skip": 2}
     assert path.read_bytes() == old
@@ -124,17 +124,17 @@ def test_preview_apply_repeat_scan(env):
 def test_no_purchase_inference(env):
     _, path, z = env
     result(run(z, "--apply"))
-    with closing(connect(path)) as db:
-        assert all(
-            t["original"] == "unknown" and not t["purchased_on"] for t in catalog.library(db)
-        )
+    db = open_catalog(path)
+    assert all(
+        t["original"] == "unknown" and not t["purchased_on"] for t in call(db, catalog.library)
+    )
 
 
 def test_ambiguous_match_blocks_entire_album(env):
     music, path, z = env
-    with closing(connect(path)) as db, db:
-        seed(db)
-        seed(db)
+    db = open_catalog(path)
+    call(db, seed)
+    call(db, seed)
     out = run(z, "--apply")
     assert out.exit_code == 1 and "Ambiguous" in out.output
     assert not list(music.iterdir())
@@ -149,12 +149,13 @@ def test_rolls_back_after_library_write(env, monkeypatch):
         data = real(db, album, entries, root)
         if root:
             assert len(list(root.rglob("*.wav"))) == 2
-            raise sqlite3.IntegrityError("injected failure")
+            raise IntegrityError("INSERT secret", {}, ValueError("injected failure"))
         return data
 
     monkeypatch.setattr(publish, "record", fail)
     out = run(z, "--apply")
     assert out.exit_code == 1 and "injected failure" in out.output
+    assert "secret" not in out.output
     assert not list(music.iterdir()) and path.read_bytes() == old
 
 
@@ -244,10 +245,10 @@ def test_receipt_download_private(env, monkeypatch, tmp_path):
     summary = result(out)
     assert Path(summary["archive"]).read_bytes() == z.read_bytes()
     assert Path(summary["archive"]).stat().st_mode & 0o077 == 0
-    with closing(connect(path)) as db:
-        assert all(
-            t["source"] == PAGE and t["purchased_on"] == "2025-01-03" for t in catalog.library(db)
-        )
+    db = open_catalog(path)
+    assert all(
+        t["source"] == PAGE and t["purchased_on"] == "2025-01-03" for t in call(db, catalog.library)
+    )
     for secret in ("private-test-value", "sample-secret"):
         assert secret not in out.output and secret.encode() not in path.read_bytes()
 
@@ -275,12 +276,12 @@ def test_later_purchase_confirmation_keeps_exact_files(env):
     second = result(run(z, "--purchased-on", "2026-03-16", "--apply"))
     assert second["counts"] == {"update": 2}
     assert {p: p.stat() for p in music.rglob("*.wav")} == old
-    with closing(connect(path)) as db:
-        assert all(
-            t["original"] == "yes" and t["purchased_on"] == "2026-03-16"
-            for t in catalog.library(db)
-        )
-        assert db.execute("SELECT COUNT(*) FROM releases").fetchone()[0] == 1
+    db = open_catalog(path)
+    assert all(
+        t["original"] == "yes" and t["purchased_on"] == "2026-03-16"
+        for t in call(db, catalog.library)
+    )
+    assert sql(db, "SELECT COUNT(*) FROM releases")[0][0] == 1
     assert result(run(z, "--purchased-on", "2026-03-16", "--apply"))["counts"] == {"skip": 2}
     assert run(z, "--purchased-on", "2026-03-17", "--apply").exit_code == 1
 
@@ -298,13 +299,13 @@ def test_preexisting_scan_only_adds_album_and_purchase(env):
     with ZipFile(z) as archive:
         for i, k in enumerate(("a/first.wav", "a/second.wav")):
             (music / f"old{i}.wav").write_bytes(archive.read(k))
-    with closing(connect(path)) as db:
-        scanner.scan(db, music)
+    db = open_catalog(path)
+    call(db, scanner.scan, music)
     assert result(run(z, "--purchased-on", "2025-01-03", "--apply"))["counts"] == {"update": 2}
     assert len(list(music.rglob("*.wav"))) == 2
-    with closing(connect(path)) as db:
-        assert db.execute("SELECT COUNT(*) FROM release_tracks").fetchone()[0] == 2
-        assert db.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 2
+    db = open_catalog(path)
+    assert sql(db, "SELECT COUNT(*) FROM release_tracks")[0][0] == 2
+    assert sql(db, "SELECT COUNT(*) FROM tracks")[0][0] == 2
 
 
 def test_bad_archive_and_duplicate_numbers(env, tmp_path):
@@ -374,9 +375,9 @@ def test_audio_archive_and_reimport(env, tmp_path, ext):
     (imported,) = music.rglob("*." + ext)
     if ext == "flac":
         assert audio_digest(imported) == audio_digest(src)
-        with closing(connect(path)) as db:
-            (rec,) = catalog.library(db)
-            assert rec["genre"] == "Electronic" and not rec["missing_tags"]
+        db = open_catalog(path)
+        (rec,) = call(db, catalog.library)
+        assert rec["genre"] == "Electronic" and not rec["missing_tags"]
         # A repeat without the extra tags should detect the original frame stream.
     else:
         assert imported.read_bytes() == src.read_bytes()
@@ -392,16 +393,16 @@ def test_file_selection_preview_purchase_and_repeat(env, tmp_path):
     music, path, _ = env
     one, two = tmp_path / "1.wav", tmp_path / "2.wav"
     before = [p.read_bytes() for p in (one, two)]
-    with closing(connect(path)) as db, db:
-        tid = seed(db)
+    db = open_catalog(path)
+    tid = call(db, seed)
     preview = result(run_files(two, one))
     assert preview["counts"] == {"attach": 1, "create": 1}
     assert not list(music.iterdir())
     first = result(run_files(two, "--apply"))
     assert first["counts"] == {"create": 1}
-    with closing(connect(path)) as db:
-        assert db.execute("SELECT total_tracks FROM releases").fetchone()[0] is None
-        assert db.execute("SELECT original FROM files").fetchone()[0] == "unknown"
+    db = open_catalog(path)
+    assert sql(db, "SELECT total_tracks FROM releases")[0][0] is None
+    assert sql(db, "SELECT original FROM files")[0][0] == "unknown"
     args = (two, one, "--purchased-on", "2025-02-01", "--apply")
     imported = result(run_files(*args))
     assert imported["counts"] == {"attach": 1, "update": 1}
@@ -409,14 +410,14 @@ def test_file_selection_preview_purchase_and_repeat(env, tmp_path):
     assert imported["tracks"][0] == tid
     assert result(run_files(*args))["counts"] == {"skip": 2}
     assert [p.read_bytes() for p in (one, two)] == before
-    with closing(connect(path)) as db:
-        assert (
-            db.execute(
-                "SELECT count(*) FROM files WHERE original='yes' AND purchased_on='2025-02-01'"
-            ).fetchone()[0]
-            == 2
-        )
-        assert db.execute("SELECT count(*) FROM release_tracks").fetchone()[0] == 2
+    db = open_catalog(path)
+    assert (
+        sql(db, "SELECT count(*) FROM files WHERE original='yes' AND purchased_on='2025-02-01'")[0][
+            0
+        ]
+        == 2
+    )
+    assert sql(db, "SELECT count(*) FROM release_tracks")[0][0] == 2
 
 
 def test_file_batches_are_atomic(env, tmp_path, monkeypatch):
@@ -441,8 +442,8 @@ def test_file_batches_are_atomic(env, tmp_path, monkeypatch):
         m.setattr(publish, "record", fail)
         assert "late failure" in run_files(one, two, "--apply").output
     assert not list(music.iterdir())
-    with closing(connect(path)) as db:
-        assert db.execute("SELECT count(*) FROM files").fetchone()[0] == 0
+    db = open_catalog(path)
+    assert sql(db, "SELECT count(*) FROM files")[0][0] == 0
     out = result(run_files(one, two, "--apply"))
     assert out["counts"] == {"create": 2}
     assert out["albums"][1]["release_id"] is None

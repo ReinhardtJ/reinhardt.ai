@@ -33,7 +33,9 @@ src/music_index/      Python package
   exchange.py         public ECB exchange rates for price display
   procurement.py      prioritized shopping list of tracks and albums
   web.py              Starlette app: JSON API, media playback, thumbnails, built UI
-  schema.sql          SQLite schema (migrated in place, see `database.py`)
+  models.py           SQLAlchemy models of all tables and views
+  database.py         engine, transactions and schema upgrades
+  migrations/         Alembic revisions
 frontend/             Svelte UI, built into src/music_index/ui
 tests/                pytest suite
 ```
@@ -53,6 +55,17 @@ tests/                pytest suite
 | `resource_links` | streaming, purchase and free-download links per track or edition, with status, country and check date |
 | `offer_*` | details of reviewed purchase offers (formats, prices, covered tracks) |
 | `procurement` | shopping list: one track or album per entry, in priority order; follows track merges |
+
+### Database access
+
+Queries use SQLAlchemy Core with the declarative models, without a session. Functions that take a
+connection never commit. The CLI and the web app open one transaction per command or request, and
+writers take SQLite's write lock at the start.
+
+CLI commands that open the catalog upgrade it to the latest Alembic revision first, in one
+transaction. `music import` and the web app never upgrade: the import asks for a `music scan`, and
+the web app answers edits with HTTP 503 until the catalog is current. Databases from before Alembic
+(`PRAGMA user_version` 1 to 6) are upgraded the same way.
 
 ## Configuration
 
@@ -139,6 +152,7 @@ Shopping-list edits return the complete list as `{"items": [...]}`. Original sta
 uv sync                                  # Python environment with dev tools
 uv run pytest                            # backend tests
 uv run ruff check src tests
+uv run alembic revision -m "add a column" # new schema revision, needs no database
 
 cd frontend
 npm ci
@@ -147,6 +161,10 @@ npm run check                            # svelte-check and TypeScript
 npm test                                 # Vitest
 npm run build                            # writes the bundle to ../src/music_index/ui
 ```
+
+Write the revision by hand and change `models.py` to match. `alembic --autogenerate` is not supported,
+because SQLite reflection misses expression indexes and foreign key actions. A test compares the
+migrated schema with the models instead.
 
 Run `music ui` with a copy of a database next to `npm run dev` to work on the UI.
 Frontend tests are added as regression tests for bugs that were found.
@@ -164,4 +182,5 @@ resource with base directory `/music-index`:
 
 Database changes (scans, imports, research) run on the host with the CLI against the database
 under `/srv/data/music-index`. The container writes to `procurement` and updates the original status
-in `files`. Back up the database before migrations or bulk imports.
+in `files`. Back up the database before migrations or bulk imports. When a release contains a new
+revision, upgrade the database with the CLI (`music stats` is enough) before deploying it.

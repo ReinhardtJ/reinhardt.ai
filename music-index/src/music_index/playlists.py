@@ -1,10 +1,15 @@
-"""Import one complete, ordered playlist snapshot in a single transaction."""
+"""Import one complete, ordered playlist snapshot."""
 
 import json
 from collections import Counter
 from datetime import UTC, datetime
 
-from .text import folded
+from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.sqlite import insert
+
+from .catalog import same_recording
+from .database import many
+from .models import ExternalTrack, Playlist, PlaylistEntry, Track
 
 
 def required(data, key):
@@ -40,36 +45,31 @@ def resolve(db, platform, playlist_id, item):
     if not external_id:
         required(item, "artist")
         fallback = json.dumps([playlist_id, title, artist, album, duration])
-    existing = db.execute(
-        "SELECT track_id FROM external_tracks WHERE platform=? AND (external_id=? OR fallback_key=?)",
-        (platform, external_id, fallback),
-    ).fetchone()
-    track_id = existing[0] if existing else None
+    identity = {"external_id": external_id} if external_id else {"fallback_key": fallback}
+    track_id = db.scalar(select(ExternalTrack.track_id).filter_by(platform=platform, **identity))
     # Match only a unique recording with exact artist/title and compatible duration.
     if not track_id and artist and duration:
-        candidates = db.execute(
-            """SELECT DISTINCT id FROM (
-                SELECT id, title, artist, duration_seconds FROM library
-                UNION ALL SELECT track_id, title, artist, duration_seconds FROM external_tracks
-            ) WHERE fold(title)=? AND fold(artist)=? AND abs(duration_seconds-?) <= 2""",
-            (folded(title), folded(artist), duration),
-        ).fetchall()
+        candidates = db.scalars(same_recording(title, artist, duration)).all()
         if len(candidates) == 1:
-            track_id = candidates[0][0]
+            track_id = candidates[0]
     created = track_id is None
     if created:
-        track_id = db.execute(
-            "INSERT INTO tracks(title,artist,album) VALUES (?,?,?)", (title, artist, album)
-        ).lastrowid
-    key = db.execute(
-        """INSERT INTO external_tracks
-            (platform,external_id,url,title,artist,album,duration_seconds,track_id,fallback_key)
-            VALUES (?,?,?,?,?,?,?,?,?)
-            ON CONFLICT DO UPDATE SET
-            url=excluded.url,title=excluded.title,artist=excluded.artist,album=excluded.album,
-            duration_seconds=excluded.duration_seconds RETURNING id""",
-        (platform, external_id, url, title, artist, album, duration, track_id, fallback),
-    ).fetchone()[0]
+        track_id = db.scalar(
+            insert(Track).values(title=title, artist=artist, album=album).returning(Track.id)
+        )
+    shown = {
+        "url": url,
+        "title": title,
+        "artist": artist,
+        "album": album,
+        "duration_seconds": duration,
+    }
+    key = db.scalar(
+        insert(ExternalTrack)
+        .values(platform=platform, track_id=track_id, **identity, **shown)
+        .on_conflict_do_update(index_elements=["platform", *identity], set_=shown)
+        .returning(ExternalTrack.id)
+    )
     return key, created
 
 
@@ -81,33 +81,42 @@ def import_playlist(db, snapshot):
     entries = snapshot.get("entries")
     if not isinstance(entries, list) or not entries or len(entries) != snapshot.get("count"):
         raise ValueError("Expected a complete non-empty playlist")
-    db.create_function("fold", 1, lambda s: folded(s or ""), deterministic=True)
-    with db:
-        key = db.execute(
-            """INSERT INTO playlists(platform,external_id,name,url) VALUES (?,?,?,?)
-               ON CONFLICT(platform,external_id) DO UPDATE SET
-               name=excluded.name,url=excluded.url RETURNING id""",
-            (platform, playlist_id, name, url),
-        ).fetchone()[0]
-        resolved = [resolve(db, platform, playlist_id, item) for item in entries]
-        new = sum(created for _, created in resolved)
-        # A snapshot without dates keeps known ones, unless a repeated track makes them ambiguous.
-        known = dict(
-            db.execute(
-                """SELECT external_track_id, min(added_at) FROM playlist_entries
-                   WHERE playlist_id=? GROUP BY external_track_id HAVING count(*)=1""",
-                (key,),
-            ).fetchall()
+    key = db.scalar(
+        insert(Playlist)
+        .values(platform=platform, external_id=playlist_id, name=name, url=url)
+        .on_conflict_do_update(
+            index_elements=["platform", "external_id"], set_={"name": name, "url": url}
         )
-        occurrences = Counter(external for external, _ in resolved)
-        db.execute("DELETE FROM playlist_entries WHERE playlist_id=?", (key,))
-        for position, (item, (external, _)) in enumerate(zip(entries, resolved, strict=True), 1):
-            added = added_at(item)
-            if added is None and occurrences[external] == 1:
-                added = known.get(external)
-            db.execute(
-                """INSERT INTO playlist_entries(playlist_id,position,external_track_id,added_at)
-                   VALUES (?,?,?,?)""",
-                (key, position, external, added),
-            )
-    return {"playlist_id": key, "entries": len(entries), "new_tracks": new}
+        .returning(Playlist.id)
+    )
+    resolved = [resolve(db, platform, playlist_id, item) for item in entries]
+    # A snapshot without dates keeps known ones, unless a repeated track makes them ambiguous.
+    known = dict(
+        db.execute(
+            select(PlaylistEntry.external_track_id, func.min(PlaylistEntry.added_at))
+            .where(PlaylistEntry.playlist_id == key)
+            .group_by(PlaylistEntry.external_track_id)
+            .having(func.count() == 1)
+        ).all()
+    )
+    occurrences = Counter(external for external, _ in resolved)
+    rows = []
+    for position, (item, (external, _)) in enumerate(zip(entries, resolved, strict=True), 1):
+        added = added_at(item)
+        if added is None and occurrences[external] == 1:
+            added = known.get(external)
+        rows.append(
+            {
+                "playlist_id": key,
+                "position": position,
+                "external_track_id": external,
+                "added_at": added,
+            }
+        )
+    db.execute(delete(PlaylistEntry).where(PlaylistEntry.playlist_id == key))
+    many(db, insert(PlaylistEntry), rows)
+    return {
+        "playlist_id": key,
+        "entries": len(entries),
+        "new_tracks": sum(created for _, created in resolved),
+    }

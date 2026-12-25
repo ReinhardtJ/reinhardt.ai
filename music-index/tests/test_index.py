@@ -1,21 +1,21 @@
 import json
 import shutil
-import sqlite3
 import subprocess
 import wave
-from contextlib import closing
 from io import BytesIO
 
 import pytest
+from helpers import open_catalog, run, sql
 from mutagen.id3 import APIC, TALB, TIT2, TPE1, TXXX, UFID
 from mutagen.wave import WAVE
 from PIL import Image
+from sqlalchemy.exc import OperationalError
 from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
 from music_index import catalog, scanner, web
 from music_index.cli import app
-from music_index.database import connect
+from music_index.database import open_engine
 
 
 @pytest.fixture
@@ -27,9 +27,7 @@ def root(tmp_path):
 
 @pytest.fixture
 def db(tmp_path):
-    conn = connect(tmp_path / "index.db", create=True)
-    yield conn
-    conn.close()
+    return open_catalog(tmp_path / "index.db", create=True)
 
 
 def song(path, title="Überall", artist="Fünf", extra="1"):
@@ -51,49 +49,50 @@ def song(path, title="Überall", artist="Fünf", extra="1"):
     return path
 
 
-def test_read_only_and_incremental(db, root):
+def test_read_only_and_incremental(db, root, tmp_path):
     path = song(root / "track.WAV")
     before = path.read_bytes(), path.stat().st_mtime_ns
     (root / ".stversions").mkdir()
     song(root / ".stversions" / "old.wav")
     (root / "alias.wav").symlink_to(path)
     (root / "readme.txt").write_text("ignored")
-    assert scanner.scan(db, root)["paths"] == 1
-    (t,) = catalog.matches(db, "u\u0308berall")
+    assert run(db, scanner.scan, root)["paths"] == 1
+    (t,) = run(db, catalog.matches, "u\u0308berall")
     assert t["path"] == "track.WAV"
     assert t["original"] == "unknown" and t["present"]
     assert t["recording_mbid"] == "abc" and t["has_cover"]
     assert t["lossless"] and t["bit_depth"] == 16
-    assert catalog.details(db, t)["tags"]["TXXX:test"] == ["1", "2"]
-    assert not list(catalog.matches(db, review=True))
-    changes = db.total_changes
-    assert scanner.scan(db, root)["hashed"] == 0
-    assert db.total_changes == changes
+    assert run(db, catalog.details, t)["tags"]["TXXX:test"] == ["1", "2"]
+    assert not run(db, catalog.matches, review=True)
+    catalog_file = tmp_path / "index.db"
+    unchanged = catalog_file.read_bytes(), catalog_file.stat().st_mtime_ns
+    assert run(db, scanner.scan, root)["hashed"] == 0
+    assert unchanged == (catalog_file.read_bytes(), catalog_file.stat().st_mtime_ns)
     assert before == (path.read_bytes(), path.stat().st_mtime_ns)
 
 
 def test_move_copy_and_restore(db, root):
     path = song(root / "a.wav")
-    scanner.scan(db, root)
-    (track,) = catalog.library(db)
-    catalog.mark_original(db, track["id"], "yes", "Bandcamp", "2026-01-05")
+    run(db, scanner.scan, root)
+    (track,) = run(db, catalog.library)
+    run(db, catalog.mark_original, track["id"], "yes", "Bandcamp", "2026-01-05")
     moved = path.rename(root / "b.wav")
-    scanner.scan(db, root)
+    run(db, scanner.scan, root)
     shutil.copyfile(moved, path)
-    scanner.scan(db, root)
-    (copy,) = catalog.duplicates(db)
+    run(db, scanner.scan, root)
+    (copy,) = run(db, catalog.duplicates)
     assert copy["match"] == "sha256" and copy["items"] == ["a.wav", "b.wav"]
-    assert len(list(catalog.library(db))) == 1
+    assert len(run(db, catalog.library)) == 1
     path.unlink()
     moved.rename(root.parent / "outside.wav")
     with pytest.raises(ValueError):
-        scanner.scan(db, root)
-    assert catalog.stats(db)["paths"] == 2
-    scanner.scan(db, root, allow_empty=True)
-    assert len(list(catalog.matches(db, missing=True))) == 1
+        run(db, scanner.scan, root)
+    assert run(db, catalog.stats)["paths"] == 2
+    run(db, scanner.scan, root, allow_empty=True)
+    assert len(run(db, catalog.matches, missing=True)) == 1
     (root.parent / "outside.wav").rename(path)
-    scanner.scan(db, root, full=True)
-    (restored,) = catalog.library(db)
+    run(db, scanner.scan, root, full=True)
+    (restored,) = run(db, catalog.library)
     assert restored["id"] == track["id"]
     assert restored["original"] == "yes" and restored["source"] == "Bandcamp"
     assert restored["purchased_on"] == "2026-01-05" and restored["present"]
@@ -102,65 +101,63 @@ def test_move_copy_and_restore(db, root):
 def test_new_version_does_not_inherit_provenance(db, root):
     path = song(root / "a.wav")
     initial = path.read_bytes()
-    scanner.scan(db, root)
-    db.execute("UPDATE tracks SET notes='keep'")
-    db.commit()
-    catalog.mark_original(db, 1, "no")
+    run(db, scanner.scan, root)
+    sql(db, "UPDATE tracks SET notes='keep'")
+    run(db, catalog.mark_original, 1, "no")
     song(path, "New tag")
-    scanner.scan(db, root)
-    (new,) = catalog.library(db)
+    run(db, scanner.scan, root)
+    (new,) = run(db, catalog.library)
     assert new["id"] == 1 and new["title"] == "New tag"
     assert new["original"] == "unknown" and new["notes"] == "keep"
     path.write_bytes(initial)
-    scanner.scan(db, root)
-    (restored,) = catalog.matches(db, non_original=True)
+    run(db, scanner.scan, root)
+    (restored,) = run(db, catalog.matches, non_original=True)
     assert restored["title"] == "Überall"
 
 
 def test_identical_names_or_ids_are_only_candidates(db, root):
     song(root / "a.wav")
     song(root / "b.wav", extra="different data")
-    scanner.scan(db, root)
-    assert {g["match"] for g in catalog.duplicates(db)} == {
+    run(db, scanner.scan, root)
+    assert {g["match"] for g in run(db, catalog.duplicates)} == {
         "recording_mbid",
         "artist_title",
         "similar",
     }
-    assert catalog.stats(db)["tracks"] == 2
+    assert run(db, catalog.stats)["tracks"] == 2
 
 
 def test_swap_paths(db, root):
     a = song(root / "a.wav", "A")
     b = song(root / "b.wav", "B")
-    scanner.scan(db, root)
+    run(db, scanner.scan, root)
     tmp = a.rename(root / "tmp")
     b.rename(a)
     tmp.rename(b)
-    scanner.scan(db, root)
-    assert [(t["id"], t["path"]) for t in catalog.library(db)] == [(1, "b.wav"), (2, "a.wav")]
+    run(db, scanner.scan, root)
+    assert [(t["id"], t["path"]) for t in run(db, catalog.library)] == [(1, "b.wav"), (2, "a.wav")]
 
 
 def test_error_and_placeholder(db, root):
     (root / "bad.mp3").write_bytes(b"not audio")
     song(root / "good.wav", artist="Unknown")
-    assert scanner.scan(db, root)["errors"] == 1
-    assert catalog.stats(db)["placeholders"] == 1
-    assert len(list(catalog.matches(db, review=True))) == 2
-    (broken,) = catalog.matches(db, errors=True)
+    assert run(db, scanner.scan, root)["errors"] == 1
+    assert run(db, catalog.stats)["placeholders"] == 1
+    assert len(run(db, catalog.matches, review=True)) == 2
+    (broken,) = run(db, catalog.matches, errors=True)
     assert broken["title"] is None and broken["display_title"] == "bad"
     assert broken["present"]
 
 
 def test_offline_entry_and_rollback(db, root, monkeypatch):
     song(root / "local.wav")
-    scanner.scan(db, root)
-    db.execute("INSERT INTO tracks(title) VALUES ('Remote only')")
-    db.commit()
-    (remote,) = catalog.matches(db, missing=True)
+    run(db, scanner.scan, root)
+    sql(db, "INSERT INTO tracks(title) VALUES ('Remote only')")
+    (remote,) = run(db, catalog.matches, missing=True)
     assert remote["title"] == "Remote only"
-    assert catalog.details(db, remote)["tags"] == {}
+    assert run(db, catalog.details, remote)["tags"] == {}
     with pytest.raises(ValueError):
-        catalog.mark_original(db, remote["id"], "yes")
+        run(db, catalog.mark_original, remote["id"], "yes")
     (root / "local.wav").unlink()
     song(root / "new.wav", title="B")
 
@@ -169,8 +166,8 @@ def test_offline_entry_and_rollback(db, root, monkeypatch):
 
     monkeypatch.setattr(scanner, "read_metadata", abort)
     with pytest.raises(PermissionError):
-        scanner.scan(db, root)
-    assert [t["path"] for t in catalog.matches(db, "Überall")] == ["local.wav"]
+        run(db, scanner.scan, root)
+    assert [t["path"] for t in run(db, catalog.matches, "Überall")] == ["local.wav"]
 
 
 def test_cli(root, tmp_path):
@@ -224,8 +221,8 @@ def test_formats(db, root, ext, video):
         ],
         check=True,
     )
-    assert scanner.scan(db, root)["errors"] == 0
-    (t,) = catalog.library(db)
+    assert run(db, scanner.scan, root)["errors"] == 0
+    (t,) = run(db, catalog.library)
     assert t["format"] == ext.upper() and t["is_video"] == video
     assert t["lossless"] == (ext == "flac")
     assert t["title"] == "Song" and t["artist"] == "Test" and t["album"] == "Demo"
@@ -235,14 +232,14 @@ def test_formats(db, root, ext, video):
 
 def test_web_is_read_only(root, db, tmp_path):
     path = song(root / "track.wav")
-    scanner.scan(db, root)
+    run(db, scanner.scan, root)
     database = tmp_path / "index.db"
     before = (database.read_bytes(), path.read_bytes())
     with (
-        closing(web.reader(database)) as conn,
-        pytest.raises(sqlite3.OperationalError, match="readonly"),
+        open_engine(database).connect() as conn,
+        pytest.raises(OperationalError, match="readonly"),
     ):
-        conn.execute("UPDATE tracks SET notes='no write'")
+        conn.exec_driver_sql("UPDATE tracks SET notes='no write'")
     ui = tmp_path / "ui"
     (ui / "assets").mkdir(parents=True)
     for name in ["index.html", "icon.svg", "assets/index-abc.js", "assets/index-abc.css"]:
@@ -271,7 +268,7 @@ def test_web_is_read_only(root, db, tmp_path):
 def test_audio_uses_only_present_unchanged_indexed_files(root, db, tmp_path):
     path = song(root / "track.WAV")
     data = path.read_bytes()
-    scanner.scan(db, root)
+    run(db, scanner.scan, root)
     with TestClient(
         web.create_app(tmp_path / "index.db", root), base_url="http://localhost"
     ) as client:
@@ -291,10 +288,10 @@ def test_audio_uses_only_present_unchanged_indexed_files(root, db, tmp_path):
         assert client.get(url).status_code == 404
         path.unlink()
         assert client.get(url).status_code == 404
-        scanner.scan(db, root, allow_empty=True)
+        run(db, scanner.scan, root, allow_empty=True)
         moved.rename(path)
         assert client.get(url).status_code == 404
-        scanner.scan(db, root)
+        run(db, scanner.scan, root)
         assert client.get(url).status_code == 200
         path.write_bytes(data + b"changed")
         assert client.get(url).status_code == 404
@@ -304,8 +301,8 @@ def test_edit_original_status(root, db, tmp_path):
     path = song(root / "a.wav")
     before = path.read_bytes()
     shutil.copyfile(path, root / "copy.wav")
-    scanner.scan(db, root)
-    catalog.mark_original(db, 1, "yes", "Bandcamp", "2026-01-05")
+    run(db, scanner.scan, root)
+    run(db, catalog.mark_original, 1, "yes", "Bandcamp", "2026-01-05")
     own = {"Origin": "http://localhost"}
     url = "/api/tracks/1/original"
     with TestClient(
@@ -344,9 +341,8 @@ def test_edit_original_status(root, db, tmp_path):
 def test_original_status_requires_one_present_version(root, db, tmp_path):
     first = song(root / "a.wav")
     second = song(root / "b.wav", title="Another")
-    scanner.scan(db, root)
-    with db:
-        catalog.merge(db, 1, 2)
+    run(db, scanner.scan, root)
+    run(db, catalog.merge, 1, 2)
     with TestClient(
         web.create_app(tmp_path / "index.db", root), base_url="http://localhost"
     ) as client:
@@ -362,17 +358,16 @@ def test_original_status_requires_one_present_version(root, db, tmp_path):
         assert save().status_code == 409
         first.unlink()
         second.unlink()
-        scanner.scan(db, root, allow_empty=True)
+        run(db, scanner.scan, root, allow_empty=True)
         assert save().status_code == 409
-        assert not db.execute("SELECT 1 FROM files WHERE original!='unknown'").fetchall()
+        assert not sql(db, "SELECT 1 FROM files WHERE original!='unknown'")
 
 
 def test_web_edits_the_shopping_list(root, db, tmp_path):
     song(root / "a.wav")
     song(root / "b.wav", title="Anders")
-    scanner.scan(db, root)
-    db.execute("INSERT INTO albums(id, title, artist) VALUES (7, 'Album', 'Fünf')")
-    db.commit()
+    run(db, scanner.scan, root)
+    sql(db, "INSERT INTO albums(id, title, artist) VALUES (7, 'Album', 'Fünf')")
     own = {"Origin": "http://localhost"}
     with TestClient(
         web.create_app(tmp_path / "index.db", root), base_url="http://localhost"
@@ -412,7 +407,7 @@ def test_web_thumbnail_and_reload(root, db, tmp_path):
     wav = WAVE(path)
     wav.tags.setall("APIC", [APIC(type=3, mime="image/png", data=image.getvalue())])
     wav.save()
-    scanner.scan(db, root)
+    run(db, scanner.scan, root)
     with TestClient(
         web.create_app(tmp_path / "index.db", root), base_url="http://127.0.0.1"
     ) as client:
@@ -421,7 +416,7 @@ def test_web_thumbnail_and_reload(root, db, tmp_path):
         result = client.get(url)
         assert result.headers["content-type"] == "image/jpeg"
         assert Image.open(BytesIO(result.content)).size == (448, 448)
-        catalog.mark_original(db, row["id"], "yes")
+        run(db, catalog.mark_original, row["id"], "yes")
         assert client.get("/api/library").json()["tracks"][0]["original"] == "yes"
         moved = path.rename(tmp_path / "outside.wav")
         path.symlink_to(moved)
@@ -430,7 +425,7 @@ def test_web_thumbnail_and_reload(root, db, tmp_path):
 
 def test_container_access(root, db, tmp_path):
     song(root / "test.wav")
-    scanner.scan(db, root)
+    run(db, scanner.scan, root)
     app = web.create_app(tmp_path / "index.db", root, "music.example.ts.net")
     with TestClient(app, base_url="https://music.example.ts.net:8765") as client:
         assert client.get("/health").status_code == 204
@@ -456,8 +451,9 @@ def entry(db, external_id, title="Überall", artist="Fünf", duration=0):
         "artist": artist,
         "duration_seconds": duration,
     }
-    import_playlist(
+    run(
         db,
+        import_playlist,
         {
             "platform": "Test",
             "external_id": external_id,
@@ -471,18 +467,17 @@ def entry(db, external_id, title="Überall", artist="Fünf", duration=0):
 
 def test_purchase_completes_existing_entry(db, root):
     entry(db, "a")
-    db.execute("UPDATE tracks SET notes='wanted'")
-    db.commit()
+    sql(db, "UPDATE tracks SET notes='wanted'")
     song(root / "Fünf - Überall.wav")
-    result = scanner.scan(db, root)
+    result = run(db, scanner.scan, root)
     assert result["attached"] == 1 and result["new_tracks"] == 0
-    (track,) = catalog.library(db)
+    (track,) = run(db, catalog.library)
     assert track["present"] and track["notes"] == "wanted" and track["playlists"]
     # A replacement under a new name, e.g. a lossless purchase for a rip, keeps the entry.
     (root / "Fünf - Überall.wav").unlink()
     song(root / "Überall.wav", extra="purchase")
-    assert scanner.scan(db, root)["attached"] == 1
-    (replaced,) = catalog.library(db)
+    assert run(db, scanner.scan, root)["attached"] == 1
+    (replaced,) = run(db, catalog.library)
     assert replaced["id"] == track["id"] and replaced["path"] == "Überall.wav"
     assert replaced["original"] == "unknown" and replaced["playlists"]
 
@@ -492,43 +487,43 @@ def test_unclear_files_are_only_candidates(db, root):
     entry(db, "b", duration=30)
     entry(db, "c", title="Überall (Remix)")
     song(root / "a.wav")
-    assert scanner.scan(db, root)["new_tracks"] == 0
-    db.execute(
+    assert run(db, scanner.scan, root)["new_tracks"] == 0
+    sql(
+        db,
         "DELETE FROM tracks WHERE id NOT IN (SELECT track_id FROM files)"
-        " AND id NOT IN (SELECT track_id FROM external_tracks)"
+        " AND id NOT IN (SELECT track_id FROM external_tracks)",
     )
     entry(db, "d", title="Uberall")  # different spelling never attaches
     song(root / "b.wav", extra="other")  # the entry already has a local file
-    assert scanner.scan(db, root)["new_tracks"] == 1
-    assert len(list(catalog.library(db))) == 5
+    assert run(db, scanner.scan, root)["new_tracks"] == 1
+    assert len(run(db, catalog.library)) == 5
 
 
 def test_merge_and_separate(db, root):
     entry(db, "a", title="Überall (Official Video)")
     entry(db, "b", title="Fünf - Überall (feat. Gast)", duration=1)
     entry(db, "c", title="Überall", artist="Andere", duration=40)
-    db.execute("UPDATE tracks SET notes='note ' || id")
-    db.commit()
-    similar = [d["items"] for d in catalog.duplicates(db) if d["match"] == "similar"]
+    sql(db, "UPDATE tracks SET notes='note ' || id")
+    similar = [d["items"] for d in run(db, catalog.duplicates) if d["match"] == "similar"]
     assert similar == [[1, 2]]
-    catalog.separate(db, 2, 3)
-    catalog.separate(db, 2, 1)
-    assert not catalog.similar(db)
+    run(db, catalog.separate, 2, 3)
+    run(db, catalog.separate, 2, 1)
+    assert not run(db, catalog.similar)
     with pytest.raises(ValueError):
-        catalog.merge(db, 1, 2)
-    catalog.separate(db, 1, 2, undo=True)
-    db.execute("INSERT INTO procurement(track_id, position) VALUES (1, 5), (2, 2), (3, 3)")
-    catalog.merge(db, 1, 2)
-    listed = db.execute("SELECT track_id, position FROM procurement ORDER BY position").fetchall()
+        run(db, catalog.merge, 1, 2)
+    run(db, catalog.separate, 1, 2, undo=True)
+    sql(db, "INSERT INTO procurement(track_id, position) VALUES (1, 5), (2, 2), (3, 3)")
+    run(db, catalog.merge, 1, 2)
+    listed = sql(db, "SELECT track_id, position FROM procurement ORDER BY position")
     assert [tuple(r) for r in listed] == [(1, 2), (3, 3)]
-    (track,) = [t for t in catalog.library(db) if t["id"] == 1]
+    (track,) = [t for t in run(db, catalog.library) if t["id"] == 1]
     assert track["notes"] == "note 1\nnote 2" and len(track["playlists"]) == 2
-    assert catalog.separated(db) == {(1, 3)}
+    assert run(db, catalog.separated) == {(1, 3)}
     with pytest.raises(ValueError):
-        catalog.merge(db, 1, 1)
+        run(db, catalog.merge, 1, 1)
     with pytest.raises(ValueError):
-        catalog.merge(db, 1, 9)
-    assert not db.execute("PRAGMA foreign_key_check").fetchall()
+        run(db, catalog.merge, 1, 9)
+    assert not sql(db, "PRAGMA foreign_key_check")
 
 
 def test_merge_cli(root, tmp_path, monkeypatch):
@@ -542,6 +537,6 @@ def test_merge_cli(root, tmp_path, monkeypatch):
     assert runner.invoke(app, ["merge", "1", "2"]).exit_code == 1
     assert runner.invoke(app, ["separate", "1", "2", "--undo"]).exit_code == 0
     assert runner.invoke(app, ["merge", "1", "2"]).exit_code == 0
-    with closing(connect(tmp_path / "cli.db")) as db:
-        assert len(list(catalog.library(db))) == 1
-        assert db.execute("SELECT count(*) FROM files WHERE track_id=1").fetchone()[0] == 2
+    db = open_catalog(tmp_path / "cli.db")
+    assert len(run(db, catalog.library)) == 1
+    assert sql(db, "SELECT count(*) FROM files WHERE track_id=1") == [(2,)]

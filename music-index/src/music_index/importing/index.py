@@ -3,49 +3,61 @@
 from datetime import date
 from urllib.parse import urlsplit
 
+from sqlalchemy import case, exists, func, or_, select, update
+from sqlalchemy.dialects.sqlite import insert
+
 from .. import catalog, enrichment, offers, scanner
+from ..database import check_foreign_keys
+from ..models import (
+    Album,
+    File,
+    FilePath,
+    OfferDetail,
+    OfferTrack,
+    Release,
+    ReleaseTrack,
+    ResourceLink,
+    Track,
+    TrackMetadata,
+)
 from ..text import folded
 
 
-def _one(rows, what):
-    rows = list(rows)
-    if len(rows) > 1:
+def _one(db, statement, what):
+    ids = db.scalars(statement).all()
+    if len(ids) > 1:
         raise ValueError(f"Ambiguous {what}. Review existing editions first.")
-    return rows[0][0] if rows else None
+    return ids[0] if ids else None
 
 
 def _album(db, a):
     group = a.release["release-group"] if a.release else {}
     gid = group.get("id")
     if gid:
-        row = db.execute("SELECT id FROM albums WHERE group_mbid=?", (gid,)).fetchone()
-        if row:
-            return row[0]
-    existing = _one(
-        db.execute(
-            """SELECT id FROM albums WHERE fold(title)=? AND fold(artist)=?
-                              AND (group_mbid IS NULL OR ? IS NULL)""",
-            (folded(a.title), folded(a.artist), gid),
-        ),
-        "album",
+        known = db.scalar(select(Album.id).where(Album.group_mbid == gid))
+        if known is not None:
+            return known
+    named = select(Album.id).where(
+        func.fold(Album.title) == folded(a.title), func.fold(Album.artist) == folded(a.artist)
     )
+    if gid:
+        named = named.where(Album.group_mbid.is_(None))
+    existing = _one(db, named, "album")
     if existing is not None:
         if gid:
-            db.execute(
-                "UPDATE albums SET group_mbid=? WHERE id=? AND group_mbid IS NULL", (gid, existing)
-            )
+            db.execute(update(Album).where(Album.id == existing).values(group_mbid=gid))
         return existing
-    return db.execute(
-        """INSERT INTO albums(group_mbid,title,artist,kind,first_release_date)
-                         VALUES(?,?,?,?,?)""",
-        (
-            gid,
-            a.title,
-            a.artist,
-            group.get("primary-type") or "Album",
-            group.get("first-release-date") or a.tracks[0].tags["date"],
-        ),
-    ).lastrowid
+    return db.scalar(
+        insert(Album)
+        .values(
+            group_mbid=gid,
+            title=a.title,
+            artist=a.artist,
+            kind=group.get("primary-type") or "Album",
+            first_release_date=group.get("first-release-date") or a.tracks[0].tags["date"],
+        )
+        .returning(Album.id)
+    )
 
 
 def _store_link(db, aid, album):
@@ -54,12 +66,17 @@ def _store_link(db, aid, album):
     store_id = album.url.rsplit("/", 1)[-1]
     matches = []
     for row in db.execute(
-        """SELECT l.release_id,l.id,l.url FROM resource_links l
-           JOIN releases r ON r.id=l.release_id JOIN offer_details o ON o.link_id=l.id
-           WHERE r.album_id=? AND l.provider=? AND l.kind='purchase'""",
-        (aid, album.provider),
+        select(ResourceLink.release_id, ResourceLink.id, ResourceLink.url)
+        .select_from(ResourceLink)
+        .join(Release)
+        .join(OfferDetail)
+        .where(
+            Release.album_id == aid,
+            ResourceLink.provider == album.provider,
+            ResourceLink.kind == "purchase",
+        )
     ):
-        parsed = urlsplit(row[2])
+        parsed = urlsplit(row.url)
         if parsed.hostname == "music.apple.com" and parsed.path.rstrip("/").endswith(
             "/" + store_id
         ):
@@ -73,109 +90,123 @@ def _edition(db, aid, a, stream=False, store=None):
     r = a.streaming if stream else (a.release or {})
     mid = None if stream else r.get("id")
     code = r.get("barcode") or None
-    existing = store[0] if store else None
+    existing = store.release_id if store else None
+    editions = select(Release.id).where(Release.album_id == aid)
+    digital = editions.where(Release.format == "Digital Media", Release.title == a.title)
     if mid and not existing:
-        existing = _one(
-            db.execute("SELECT id FROM releases WHERE album_id=? AND release_mbid=?", (aid, mid)),
-            "release ID",
-        )
+        existing = _one(db, editions.where(Release.release_mbid == mid), "release ID")
     if not existing and code:
-        existing = _one(
-            db.execute("SELECT id FROM releases WHERE album_id=? AND barcode=?", (aid, code)),
-            "barcode",
+        existing = _one(db, editions.where(Release.barcode == code), "barcode")
+    if not existing and not stream and a.url:
+        linked = (
+            editions.distinct()
+            .join(ResourceLink)
+            .where(ResourceLink.provider == a.provider, ResourceLink.url == a.url)
         )
-    if not existing and not stream:
-        existing = _one(
-            db.execute(
-                """SELECT DISTINCT r.id FROM releases r JOIN resource_links l
-            ON l.release_id=r.id WHERE r.album_id=? AND l.provider=? AND l.url=?
-            AND (r.release_mbid IS NULL OR ? IS NULL)""",
-                (aid, a.provider, a.url, mid),
-            ),
-            "purchase link",
-        )
+        if mid:
+            linked = linked.where(Release.release_mbid.is_(None))
+        existing = _one(db, linked, "purchase link")
     if not existing and not stream and a.loose and not mid:
-        existing = _one(
-            db.execute(
-                "SELECT id FROM releases WHERE album_id=? AND format='Digital Media' AND title=?",
-                (aid, a.title),
-            ),
-            "digital release",
-        )
+        existing = _one(db, digital, "digital release")
     if not existing and not stream:
-        existing = _one(
-            db.execute(
-                """SELECT id FROM releases WHERE album_id=? AND release_mbid IS NULL
-           AND barcode IS NULL AND format='Digital Media' AND (total_tracks IS NULL OR total_tracks=?) AND title=?""",
-                (aid, a.total_tracks, a.title),
-            ),
-            "digital release",
+        plain = digital.where(
+            Release.release_mbid.is_(None),
+            Release.barcode.is_(None),
+            or_(Release.total_tracks.is_(None), Release.total_tracks == a.total_tracks),
         )
+        existing = _one(db, plain, "digital release")
     if existing:
         row = db.execute(
-            "SELECT total_tracks,release_mbid FROM releases WHERE id=?", (existing,)
-        ).fetchone()
-        if (row[0] and a.total_tracks and row[0] != a.total_tracks) or (
-            mid and row[1] and mid != row[1]
+            select(Release.total_tracks, Release.release_mbid).where(Release.id == existing)
+        ).one()
+        if (row.total_tracks and a.total_tracks and row.total_tracks != a.total_tracks) or (
+            mid and row.release_mbid and mid != row.release_mbid
         ):
             raise ValueError("Existing edition differs from the import")
-        if mid and not row[1]:
-            db.execute("UPDATE releases SET release_mbid=? WHERE id=?", (mid, existing))
-        if row[0] and any(t.position > row[0] for t in a.tracks):
+        if row.total_tracks and any(t.position > row.total_tracks for t in a.tracks):
             raise ValueError("Track position outside the existing edition")
         if mid:
             db.execute(
-                "UPDATE releases SET barcode=coalesce(barcode,?), total_tracks=coalesce(total_tracks,?) WHERE id=?",
-                (code, a.total_tracks, existing),
+                update(Release)
+                .where(Release.id == existing)
+                .values(
+                    release_mbid=mid,
+                    barcode=func.coalesce(Release.barcode, code),
+                    total_tracks=func.coalesce(Release.total_tracks, a.total_tracks),
+                )
             )
         return existing
     label = next(iter(r.get("label-info", [])), {})
-    return db.execute(
-        """INSERT INTO releases(album_id,release_mbid,title,release_date,country,label,
-       barcode,catalog_number,format,total_tracks) VALUES(?,?,?,?,?,?,?,?,'Digital Media',?)""",
-        (
-            aid,
-            mid,
-            a.title,
-            r.get("date") or a.tracks[0].tags["date"],
-            r.get("country"),
-            (label.get("label") or {}).get("name"),
-            code,
-            label.get("catalog-number"),
-            a.total_tracks,
-        ),
-    ).lastrowid
-
-
-def _associate(db, rid, tid, t, source):
-    known = {
-        r[0]
-        for r in db.execute(
-            """SELECT track_id FROM release_tracks WHERE release_id=?
-        AND disc=? AND position=?""",
-            (rid, t.disc, t.position),
+    return db.scalar(
+        insert(Release)
+        .values(
+            album_id=aid,
+            release_mbid=mid,
+            title=a.title,
+            release_date=r.get("date") or a.tracks[0].tags["date"],
+            country=r.get("country"),
+            label=(label.get("label") or {}).get("name"),
+            barcode=code,
+            catalog_number=label.get("catalog-number"),
+            format="Digital Media",
+            total_tracks=a.total_tracks,
         )
-    }
-    if known and known != {tid}:
-        raise ValueError(f"Conflicting track at position {t.disc}.{t.position} on release {rid}")
-    db.execute(
-        """INSERT INTO release_tracks(release_id,track_id,disc,position,number,source,confidence,verified)
-        VALUES(?,?,?,?,?,?,'high',1) ON CONFLICT DO NOTHING""",
-        (rid, tid, t.disc, t.position, str(t.position), source),
+        .returning(Release.id)
     )
 
 
-def _stream(db, tid, rid, kind, key):
-    if db.execute(
-        """SELECT 1 FROM resource_links WHERE track_id IS ? AND release_id IS ?
-                    AND provider='TIDAL' AND kind='stream'""",
-        (tid, rid),
-    ).fetchone():
+def _associate(db, rid, tid, t, source):
+    known = set(
+        db.scalars(
+            select(ReleaseTrack.track_id).where(
+                ReleaseTrack.release_id == rid,
+                ReleaseTrack.disc == t.disc,
+                ReleaseTrack.position == t.position,
+            )
+        )
+    )
+    if known and known != {tid}:
+        raise ValueError(f"Conflicting track at position {t.disc}.{t.position} on release {rid}")
+    db.execute(
+        insert(ReleaseTrack)
+        .values(
+            release_id=rid,
+            track_id=tid,
+            disc=t.disc,
+            position=t.position,
+            number=str(t.position),
+            source=source,
+            confidence="high",
+            verified=1,
+        )
+        .on_conflict_do_nothing()
+    )
+
+
+def _stream(db, target, kind, key):
+    """Link one target, {"track_id": n} or {"release_id": n}, to TIDAL unless it has a link."""
+    ((column, value),) = target.items()
+    if db.scalar(
+        select(
+            exists().where(
+                getattr(ResourceLink, column) == value,
+                ResourceLink.provider == "TIDAL",
+                ResourceLink.kind == "stream",
+            )
+        )
+    ):
         return
     db.execute(
-        """INSERT INTO resource_links(track_id,release_id,provider,kind,url,status,country,source,checked_at)
-        VALUES(?,?,'TIDAL','stream',?,'available','DE','TIDAL API',?)""",
-        (tid, rid, f"https://tidal.com/{kind}/{key}", date.today().isoformat()),
+        insert(ResourceLink).values(
+            **target,
+            provider="TIDAL",
+            kind="stream",
+            url=f"https://tidal.com/{kind}/{key}",
+            status="available",
+            country="DE",
+            source="TIDAL API",
+            checked_at=date.today().isoformat(),
+        )
     )
 
 
@@ -185,22 +216,22 @@ def _metadata(db, tid, t):
         tags["title"], tags["artist"], tags["duration_seconds"], []
     )
     db.execute(
-        """INSERT INTO track_metadata(track_id,kind,series,reason,genre,duration_seconds)
-       VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
-        (tid, kind, series, reason, tags["genre"], tags["duration_seconds"]),
+        insert(TrackMetadata)
+        .values(
+            track_id=tid,
+            kind=kind,
+            series=series,
+            reason=reason,
+            genre=tags["genre"],
+            duration_seconds=tags["duration_seconds"],
+        )
+        .on_conflict_do_nothing()
     )
-    if (
-        not t.recording
-        or db.execute(
-            """SELECT 1 FROM research WHERE track_id=? AND (manual OR outcome='matched')
-       UNION ALL SELECT 1 FROM track_metadata WHERE track_id=? AND locked""",
-            (tid, tid),
-        ).fetchone()
-    ):
+    if not t.recording or enrichment.is_decided(db, tid):
         return
     row = t.recording
     rec = row["recording"]
-    title, artist = db.execute("SELECT title,artist FROM tracks WHERE id=?", (tid,)).fetchone()
+    title, artist = db.execute(select(Track.title, Track.artist).where(Track.id == tid)).one()
     decision = {
         "id": tid,
         "title": title,
@@ -230,7 +261,7 @@ def record(db, album, entries, root=None):
         rid = _edition(db, aid, album, store=store)
     streaming = _edition(db, aid, album, True) if album.streaming else None
     if streaming:
-        _stream(db, None, streaming, "album", album.streaming["id"])
+        _stream(db, {"release_id": streaming}, "album", album.streaming["id"])
     members = []
     for e in entries:
         t = e.track
@@ -239,30 +270,24 @@ def record(db, album, entries, root=None):
             path = root / e.path if root else t.path
             size, mtime, ctime = scanner.signature(path)
             tid = scanner.save_metadata(db, path, t.digest, size, tid)
-            row = db.execute(
-                "SELECT track_id,error FROM files WHERE sha256=?", (t.digest,)
-            ).fetchone()
-            if row[0] != tid or row[1]:
+            row = db.execute(select(File.track_id, File.error).where(File.sha256 == t.digest)).one()
+            if row.track_id != tid or row.error:
                 raise ValueError("Cannot verify imported track")
-            db.execute(
-                """INSERT INTO paths VALUES(?,?,?,?,1) ON CONFLICT(path,sha256) DO UPDATE SET
-               present=1,mtime_ns=excluded.mtime_ns,ctime_ns=excluded.ctime_ns""",
-                (str(e.path), t.digest, mtime, ctime),
-            )
+            scanner.save_paths(db, [(str(e.path), t.digest, mtime, ctime)])
         if e.action != "skip":
+            here = select(FilePath.sha256).where(
+                FilePath.path == str(e.path), FilePath.present == 1
+            )
+            source = store.url if store else album.url or album.provider
+            unnamed = or_(File.source.is_(None), File.source == album.provider)
+            changes = {"source": case((unnamed, source), else_=File.source)}
+            if album.purchased_on:
+                changes["original"] = "yes"
+                changes["purchased_on"] = func.coalesce(File.purchased_on, album.purchased_on)
             db.execute(
-                """UPDATE files SET source=CASE WHEN source IS NULL OR source=? THEN ? ELSE source END,
-                original=CASE WHEN ? IS NOT NULL AND original='unknown' THEN 'yes' ELSE original END,
-                purchased_on=coalesce(purchased_on,?) WHERE track_id=? AND original!='no'
-                AND sha256 IN (SELECT sha256 FROM paths WHERE path=? AND present)""",
-                (
-                    album.provider,
-                    store[2] if store else album.url or album.provider,
-                    album.purchased_on,
-                    album.purchased_on,
-                    tid,
-                    str(e.path),
-                ),
+                update(File)
+                .where(File.track_id == tid, File.original != "no", File.sha256.in_(here))
+                .values(**changes)
             )
             catalog.refresh_titles(db, tid)
             _metadata(db, tid, t)
@@ -270,19 +295,20 @@ def record(db, album, entries, root=None):
             _associate(db, rid, tid, t, album.provider)
         if streaming:
             _associate(db, streaming, tid, t, "TIDAL")
-            _stream(db, tid, None, "track", t.tidal)
+            _stream(db, {"track_id": tid}, "track", t.tidal)
         if store and t.recording:
             db.execute(
-                "INSERT OR IGNORE INTO offer_tracks(link_id,track_id) VALUES(?,?)", (store[1], tid)
+                insert(OfferTrack).values(link_id=store.id, track_id=tid).on_conflict_do_nothing()
             )
         members.append(tid)
-    if (
-        album.offer
-        and not db.execute(
-            """SELECT 1 FROM resource_links WHERE release_id=? AND
-           provider=? AND url=?""",
-            (rid, album.provider, album.url),
-        ).fetchone()
+    if album.offer and not db.scalar(
+        select(
+            exists().where(
+                ResourceLink.release_id == rid,
+                ResourceLink.provider == album.provider,
+                ResourceLink.url == album.url,
+            )
+        )
     ):
         base = {
             "release_id": rid,
@@ -311,6 +337,5 @@ def record(db, album, entries, root=None):
         )
         check = dict(base, outcome="found", reason="Albumseite und Trackliste geprüft.")
         offers.apply_offers(db, {"batch": "Album import", "offers": [offer], "checks": [check]})
-    if db.execute("PRAGMA foreign_key_check").fetchone():
-        raise ValueError("Catalog failed its foreign key check")
+    check_foreign_keys(db)
     return {"album_id": aid, "release_id": rid, "tracks": members}

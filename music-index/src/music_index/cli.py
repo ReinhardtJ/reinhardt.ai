@@ -3,7 +3,7 @@
 import json
 import os
 import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated
@@ -12,9 +12,10 @@ import typer
 from rich.console import Console
 from rich.table import Table
 from rich.text import Text
+from sqlalchemy.exc import SQLAlchemyError
 
 from . import catalog
-from .database import connect
+from .database import copy, database_path, open_engine, reason, upgrade
 from .scanner import scan as scan_library
 
 app = typer.Typer(
@@ -30,26 +31,20 @@ def music_path():
     return Path(os.getenv("MUSIC_PATH") or Path.home() / "Navidrome/music").expanduser().resolve()
 
 
-def database_path():
-    return (
-        Path(os.getenv("DATABASE_PATH") or Path.home() / "Navidrome/index/music.db")
-        .expanduser()
-        .resolve()
-    )
-
-
 @contextmanager
-def database(*, create=False):
+def database(*, write=False, create=False):
+    """One transaction on the upgraded catalog, committed on success if it may write."""
     path = database_path()
     try:
         if path.is_relative_to(music_path()):
             raise ValueError("DATABASE_PATH must be outside MUSIC_PATH")
         if create and not music_path().is_dir():
             raise ValueError(f"Missing music folder: {music_path()}")
-        with closing(connect(path, create=create)) as db:
+        upgrade(path, create=create)
+        with open_engine(path, "rw" if write else "ro").begin() as db:
             yield db
-    except (OSError, sqlite3.Error, ValueError) as exc:
-        typer.echo(f"Error: {exc}", err=True)
+    except (OSError, SQLAlchemyError, ValueError) as exc:
+        typer.echo(f"Error: {reason(exc)}", err=True)
         raise typer.Exit(1) from exc
 
 
@@ -65,12 +60,12 @@ def scan(
     ),
 ):
     """Scan MUSIC_PATH into DATABASE_PATH. Commit only a complete inventory."""
-    with database(create=True) as db:
+    with database(write=True, create=True) as db:
         result = scan_library(db, music_path(), full=full, allow_empty=allow_empty)
-        emit(result)
-        if result["errors"]:
-            typer.echo("Metadata failures. See 'music list --errors'.", err=True)
-            raise typer.Exit(2)
+    emit(result)
+    if result["errors"]:
+        typer.echo("Metadata failures. See 'music list --errors'.", err=True)
+        raise typer.Exit(2)
 
 
 @app.command()
@@ -204,9 +199,9 @@ def mark_original(
     track_id: int, source: str | None = None, status: str = "yes", purchased_on: str | None = None
 ):
     """Set provenance on a local version. Use --status yes/no/unknown and ISO dates."""
-    with database() as db:
+    with database(write=True) as db:
         catalog.mark_original(db, track_id, status, source, purchased_on)
-        typer.echo(f"Track {track_id} original={status}")
+    typer.echo(f"Track {track_id} original={status}")
 
 
 @app.command()
@@ -214,19 +209,18 @@ def import_playlist(snapshot: Path):
     """Import one complete JSON playlist, replacing its previous order."""
     from .playlists import import_playlist as ingest
 
-    with database() as db:
-        emit(ingest(db, json.loads(snapshot.read_text(encoding="utf-8"))))
+    with database(write=True) as db:
+        result = ingest(db, json.loads(snapshot.read_text(encoding="utf-8")))
+    emit(result)
 
 
 @app.command()
 def merge(keep: int, drop: Annotated[list[int], typer.Argument()]):
     """Merge tracks into KEEP: files, platform entries and notes move, DROP is removed."""
-    with database() as db:
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            for track_id in drop:
-                catalog.merge(db, keep, track_id)
-        typer.echo(f"Merged {', '.join(map(str, drop))} into {keep}")
+    with database(write=True) as db:
+        for track_id in drop:
+            catalog.merge(db, keep, track_id)
+    typer.echo(f"Merged {', '.join(map(str, drop))} into {keep}")
 
 
 @app.command()
@@ -236,11 +230,9 @@ def separate(
     undo: bool = typer.Option(False, "--undo", help="Allow the pair as candidates again."),
 ):
     """Mark two tracks as different recordings, so they are no duplicate candidates."""
-    with database() as db:
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            catalog.separate(db, a, b, undo)
-        typer.echo(f"Tracks {a} and {b} {'may match again' if undo else 'stay separate'}")
+    with database(write=True) as db:
+        catalog.separate(db, a, b, undo)
+    typer.echo(f"Tracks {a} and {b} {'may match again' if undo else 'stay separate'}")
 
 
 @app.command()
@@ -249,13 +241,11 @@ def enrich(snapshot: Path | None = None, apply: bool = typer.Option(False, "--ap
     from .enrichment import apply_research, prepare, report
 
     def run(db):
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            if snapshot:
-                apply_research(db, json.loads(snapshot.read_text(encoding="utf-8")))
-            else:
-                prepare(db)
-            emit({"applied": apply, **report(db)})
+        if snapshot:
+            apply_research(db, json.loads(snapshot.read_text(encoding="utf-8")))
+        else:
+            prepare(db)
+        return report(db)
 
     _preview_or_apply(run, apply)
 
@@ -266,10 +256,7 @@ def offers(snapshot: Path, apply: bool = typer.Option(False, "--apply")):
     from .offers import apply_offers
 
     def run(db):
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            counts = apply_offers(db, json.loads(snapshot.read_text(encoding="utf-8")))
-        emit({"applied": apply, **counts})
+        return apply_offers(db, json.loads(snapshot.read_text(encoding="utf-8")))
 
     _preview_or_apply(run, apply)
 
@@ -277,25 +264,21 @@ def offers(snapshot: Path, apply: bool = typer.Option(False, "--apply")):
 def _preview_or_apply(run, apply):
     try:
         if apply:
-            with database() as db:
-                run(db)
+            with database(write=True) as db:
+                result = run(db)
         else:
             import tempfile
 
             with tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / "preview.db"
-                with (
-                    closing(
-                        sqlite3.connect(database_path().as_uri() + "?mode=ro", uri=True)
-                    ) as src,
-                    closing(sqlite3.connect(path)) as copy,
-                ):
-                    src.backup(copy)
-                with closing(connect(path)) as db:
-                    run(db)
-    except (ValueError, KeyError, TypeError, sqlite3.Error, OSError) as exc:
-        typer.echo(f"Invalid research import: {exc}", err=True)
+                copy(database_path(), path)
+                upgrade(path)
+                with open_engine(path, "rw").begin() as db:
+                    result = run(db)
+    except (ValueError, KeyError, TypeError, sqlite3.Error, SQLAlchemyError, OSError) as exc:
+        typer.echo(f"Invalid research import: {reason(exc)}", err=True)
         raise typer.Exit(1) from exc
+    emit({"applied": apply, **result})
 
 
 @app.command("import")
@@ -417,10 +400,11 @@ def import_music(
         OSError,
         ValueError,
         sqlite3.Error,
+        SQLAlchemyError,
         MutagenError,
         subprocess.TimeoutExpired,
         EOFError,
         zlib.error,
     ) as exc:
-        typer.echo(f"Import failed: {exc}", err=True)
+        typer.echo(f"Import failed: {reason(exc)}", err=True)
         raise typer.Exit(1) from None

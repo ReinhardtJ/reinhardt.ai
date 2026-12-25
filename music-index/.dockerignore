@@ -5,7 +5,10 @@
 !src/
 !src/music_index/
 !src/music_index/*.py
-!src/music_index/schema.sql
+!src/music_index/migrations/
+!src/music_index/migrations/env.py
+!src/music_index/migrations/versions/
+!src/music_index/migrations/versions/*.py
 !src/music_index/report.html
 !frontend/
 !frontend/package.json

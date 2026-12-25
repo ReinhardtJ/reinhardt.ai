@@ -5,6 +5,30 @@ import re
 from collections import defaultdict
 from uuid import UUID
 
+from sqlalchemy import and_, delete, exists, func, or_, select, update
+from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.orm import aliased
+
+from . import models
+from .database import many
+from .models import (
+    Album,
+    ExternalTrack,
+    File,
+    OfferCheck,
+    OfferTrack,
+    Playlist,
+    PlaylistEntry,
+    Release,
+    ReleaseTrack,
+    Research,
+    ResourceLink,
+    Tag,
+    Track,
+    TrackIdentifier,
+    TrackMetadata,
+)
+
 
 def classify(title, artist, duration, playlists):
     title = (title or "").casefold()
@@ -32,16 +56,27 @@ def classify(title, artist, duration, playlists):
 
 def evidence(db):
     for track, digest, mbid in db.execute(
-        "SELECT track_id,sha256,recording_mbid FROM files WHERE recording_mbid IS NOT NULL"
+        select(File.track_id, File.sha256, File.recording_mbid).where(
+            File.recording_mbid.is_not(None)
+        )
     ):
         try:
             yield track, "recording", str(UUID(mbid)), digest
         except ValueError:
             continue
-    for track, digest, name, raw in db.execute("""
-        SELECT track_id,sha256,name,value_json FROM tags JOIN files USING(sha256)
-        WHERE lower(name) LIKE '%musicbrainz%' OR lower(name) LIKE '%barcode%'
-        OR lower(name) LIKE '%isrc%' OR lower(name)='tsrc' """):
+    lower = func.lower(Tag.name)
+    for track, digest, name, raw in db.execute(
+        select(File.track_id, File.sha256, Tag.name, Tag.value_json)
+        .join(Tag)
+        .where(
+            or_(
+                lower.contains("musicbrainz"),
+                lower.contains("barcode"),
+                lower.contains("isrc"),
+                lower == "tsrc",
+            )
+        )
+    ):
         field = name.casefold().split(":")[-1].replace(" ", "").replace("_", "")
         scheme = {
             "tsrc": "isrc",
@@ -72,92 +107,172 @@ def evidence(db):
             yield track, scheme, value, digest
 
 
+def identify(db, rows):
+    """Add (track, scheme, value, source) identifiers that are not known yet."""
+    many(
+        db,
+        insert(TrackIdentifier).on_conflict_do_nothing(),
+        (dict(zip(("track_id", "scheme", "value", "source"), row, strict=True)) for row in rows),
+    )
+
+
 def prepare(db):
     playlists = defaultdict(set)
-    for track, name in db.execute("""SELECT e.track_id,p.name FROM external_tracks e
-        JOIN playlist_entries pe ON pe.external_track_id=e.id JOIN playlists p ON p.id=pe.playlist_id"""):
+    for track, name in db.execute(
+        select(ExternalTrack.track_id, Playlist.name)
+        .select_from(ExternalTrack)
+        .join(PlaylistEntry)
+        .join(Playlist)
+    ):
         playlists[track].add(name)
-    for track, title, artist, duration in db.execute("""SELECT l.id,l.title,l.artist,
-        coalesce(l.duration_seconds,max(e.duration_seconds)) FROM library l
-        LEFT JOIN external_tracks e ON e.track_id=l.id GROUP BY l.id"""):
-        db.execute(
-            """INSERT INTO track_metadata(track_id,kind,series,reason)
-           VALUES(?,?,?,?) ON CONFLICT(track_id) DO UPDATE SET kind=excluded.kind,
-           series=excluded.series,reason=excluded.reason WHERE locked=0 AND
-           (kind,series,reason) IS NOT (excluded.kind,excluded.series,excluded.reason)""",
-            (track, *classify(title, artist, duration, playlists[track])),
-        )
-    db.executemany("INSERT OR IGNORE INTO track_identifiers VALUES (?,?,?,?)", evidence(db))
+    view = models.library.c
+    longest = func.max(ExternalTrack.duration_seconds)
+    tracks = db.execute(
+        select(view.id, view.title, view.artist, func.coalesce(view.duration_seconds, longest))
+        .select_from(models.library)
+        .outerjoin(ExternalTrack, ExternalTrack.track_id == view.id)
+        .group_by(view.id)
+    ).all()
+    new = insert(TrackMetadata)
+    fields = {k: new.excluded[k] for k in ("kind", "series", "reason")}
+    many(
+        db,
+        new.on_conflict_do_update(
+            index_elements=[TrackMetadata.track_id],
+            set_=fields,
+            where=and_(
+                TrackMetadata.locked == 0,
+                or_(*(getattr(TrackMetadata, k).is_distinct_from(v) for k, v in fields.items())),
+            ),
+        ),
+        (
+            dict(
+                zip(fields, classify(title, artist, duration, playlists[track]), strict=True),
+                track_id=track,
+            )
+            for track, title, artist, duration in tracks
+        ),
+    )
+    identify(db, evidence(db))
 
 
 def move_research(db, keep, drop):
     # Reject conflicting confirmed identities before modifying either track.
-    identities = db.execute(
-        """SELECT DISTINCT recording_mbid FROM research
-        WHERE track_id IN (?,?) AND outcome='matched' AND recording_mbid IS NOT NULL""",
-        (keep, drop),
-    ).fetchall()
+    identities = db.scalars(
+        select(Research.recording_mbid)
+        .distinct()
+        .where(
+            Research.track_id.in_((keep, drop)),
+            Research.outcome == "matched",
+            Research.recording_mbid.is_not(None),
+        )
+    ).all()
     if len(identities) > 1:
         raise ValueError("Conflicting recording identities")
     meta = db.execute(
-        """SELECT track_id,locked,canonical_title FROM track_metadata
-        WHERE track_id IN (?,?) ORDER BY locked DESC,canonical_title IS NOT NULL DESC, track_id=? DESC""",
-        (keep, drop, keep),
-    ).fetchall()
+        select(TrackMetadata.track_id, TrackMetadata.locked)
+        .where(TrackMetadata.track_id.in_((keep, drop)))
+        .order_by(
+            TrackMetadata.locked.desc(),
+            TrackMetadata.canonical_title.is_not(None).desc(),
+            (TrackMetadata.track_id == keep).desc(),
+        )
+    ).all()
     if len(meta) == 2:
-        if meta[1]["locked"]:
+        if meta[1].locked:
             raise ValueError("Resolve locked metadata before merging")
-        db.execute("DELETE FROM track_metadata WHERE track_id=?", (meta[1]["track_id"],))
-    db.execute("UPDATE track_metadata SET track_id=? WHERE track_id=?", (keep, drop))
-    db.execute("UPDATE research SET track_id=? WHERE track_id=?", (keep, drop))
-    tables = ["track_identifiers", "release_tracks", "resource_links"]
-    if db.execute("PRAGMA user_version").fetchone()[0] >= 5:
-        tables.extend(["offer_checks", "offer_tracks"])
-    for table in tables:
-        if table == "release_tracks":
-            db.execute(
-                """UPDATE release_tracks AS k SET verified=1 WHERE k.track_id=? AND EXISTS
-                (SELECT 1 FROM release_tracks d WHERE d.track_id=? AND d.verified AND
-                (k.release_id,k.disc,k.position)=(d.release_id,d.disc,d.position))""",
-                (keep, drop),
-            )
-        db.execute(f"UPDATE OR IGNORE {table} SET track_id=? WHERE track_id=?", (keep, drop))
-        db.execute(f"DELETE FROM {table} WHERE track_id=?", (drop,))
+        db.execute(delete(TrackMetadata).where(TrackMetadata.track_id == meta[1].track_id))
+    for table in (TrackMetadata, Research):
+        db.execute(update(table).where(table.track_id == drop).values(track_id=keep))
+    dropped = aliased(ReleaseTrack)
+    db.execute(
+        update(ReleaseTrack)
+        .where(
+            ReleaseTrack.track_id == keep,
+            exists().where(
+                dropped.track_id == drop,
+                dropped.verified == 1,
+                dropped.release_id == ReleaseTrack.release_id,
+                dropped.disc == ReleaseTrack.disc,
+                dropped.position == ReleaseTrack.position,
+            ),
+        )
+        .values(verified=1)
+    )
+    for table in (TrackIdentifier, ReleaseTrack, ResourceLink, OfferCheck, OfferTrack):
+        # Rows the kept track already has stay behind and are removed.
+        db.execute(
+            update(table)
+            .prefix_with("OR IGNORE")
+            .where(table.track_id == drop)
+            .values(track_id=keep)
+        )
+        db.execute(delete(table).where(table.track_id == drop))
 
 
 def edition(db, track_id, item, source):
     group = str(UUID(item["group_mbid"]))
     release = str(UUID(item["release_mbid"]))
     db.execute(
-        """INSERT INTO albums(group_mbid,title,artist,kind,first_release_date)
-      VALUES(?,?,?,?,?) ON CONFLICT(group_mbid) DO NOTHING""",
-        (group, item["album"], item["artist"], item.get("kind"), item.get("first_date")),
+        insert(Album)
+        .values(
+            group_mbid=group,
+            title=item["album"],
+            artist=item["artist"],
+            kind=item.get("kind"),
+            first_release_date=item.get("first_date"),
+        )
+        .on_conflict_do_nothing(index_elements=[Album.group_mbid])
     )
-    album_id = db.execute("SELECT id FROM albums WHERE group_mbid=?", (group,)).fetchone()[0]
+    album_id = db.scalar(select(Album.id).where(Album.group_mbid == group))
     db.execute(
-        """INSERT INTO releases(album_id,release_mbid,title,release_date,country,
-      label,barcode,catalog_number,format,total_tracks) VALUES(?,?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(release_mbid) DO NOTHING""",
-        (
-            album_id,
-            release,
-            item["title"],
-            item.get("date"),
-            item.get("country"),
-            item.get("label"),
-            item.get("barcode"),
-            item.get("catalog_number"),
-            item.get("format"),
-            item.get("total"),
-        ),
+        insert(Release)
+        .values(
+            album_id=album_id,
+            release_mbid=release,
+            title=item["title"],
+            release_date=item.get("date"),
+            country=item.get("country"),
+            label=item.get("label"),
+            barcode=item.get("barcode"),
+            catalog_number=item.get("catalog_number"),
+            format=item.get("format"),
+            total_tracks=item.get("total"),
+        )
+        .on_conflict_do_nothing(index_elements=[Release.release_mbid])
     )
-    row = db.execute("SELECT id,album_id FROM releases WHERE release_mbid=?", (release,)).fetchone()
-    if row["album_id"] != album_id:
+    row = db.execute(
+        select(Release.id, Release.album_id).where(Release.release_mbid == release)
+    ).one()
+    if row.album_id != album_id:
         raise ValueError("Conflicting release group")
     db.execute(
-        """INSERT INTO release_tracks(release_id,track_id,disc,position,number,source,confidence)
-      VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
-        (row["id"], track_id, item["disc"], item["position"], item.get("number"), source, "high"),
+        insert(ReleaseTrack)
+        .values(
+            release_id=row.id,
+            track_id=track_id,
+            disc=item["disc"],
+            position=item["position"],
+            number=item.get("number"),
+            source=source,
+            confidence="high",
+        )
+        .on_conflict_do_nothing()
+    )
+
+
+def is_decided(db, track_id):
+    """Whether a match, manual decision or lock protects this track from new research."""
+    return db.scalar(
+        select(
+            or_(
+                exists().where(
+                    Research.track_id == track_id,
+                    or_(Research.manual == 1, Research.outcome == "matched"),
+                ),
+                exists().where(TrackMetadata.track_id == track_id, TrackMetadata.locked == 1),
+            )
+        )
     )
 
 
@@ -181,17 +296,13 @@ def apply_decisions(db, snapshot):
         manual = entry.get("manual", False)
         if not isinstance(manual, bool):
             raise TypeError("Expected manual as boolean")
-        actual = db.execute("SELECT title,artist FROM tracks WHERE id=?", (track,)).fetchone()
+        actual = db.execute(select(Track.title, Track.artist).where(Track.id == track)).first()
         if not actual or tuple(actual) != (entry["title"], entry["artist"]):
             raise ValueError(f"Stale track {track}")
         key = hashlib.sha256(json.dumps([batch, entry], sort_keys=True).encode()).hexdigest()
-        if db.execute("SELECT 1 FROM research WHERE import_key=?", (key,)).fetchone():
+        if db.scalar(select(exists().where(Research.import_key == key))):
             continue
-        if db.execute(
-            """SELECT 1 FROM research WHERE track_id=? AND (manual OR outcome='matched')
-            UNION ALL SELECT 1 FROM track_metadata WHERE track_id=? AND locked""",
-            (track, track),
-        ).fetchone():
+        if is_decided(db, track):
             raise ValueError(f"Review existing decision for {track}")
         matched = entry["outcome"] == "matched"
         mbid = str(UUID(entry["recording_mbid"])) if matched else None
@@ -199,89 +310,88 @@ def apply_decisions(db, snapshot):
             raise ValueError("Unresolved track cannot have confirmed editions or links")
         source = entry["source"]
         db.execute(
-            """INSERT INTO research(track_id,batch,cohort,source,outcome,recording_mbid,
-            candidates,reason,manual,import_key) VALUES (?,?,?,?,?,?,?,?,?,?)""",
-            (
-                track,
-                batch,
-                entry["cohort"],
-                source,
-                entry["outcome"],
-                mbid,
-                json.dumps(entry["candidates"], ensure_ascii=False),
-                entry["reason"],
-                int(manual),
-                key,
-            ),
+            insert(Research).values(
+                track_id=track,
+                batch=batch,
+                cohort=entry["cohort"],
+                source=source,
+                outcome=entry["outcome"],
+                recording_mbid=mbid,
+                candidates=json.dumps(entry["candidates"], ensure_ascii=False),
+                reason=entry["reason"],
+                manual=int(manual),
+                import_key=key,
+            )
         )
         if not matched:
             continue
         db.execute(
-            """UPDATE track_metadata SET canonical_title=?,artist_credit=?,duration_seconds=?,
-            release_date=?,version=? WHERE track_id=? AND NOT locked""",
-            (
-                entry["canonical_title"],
-                entry["artist_credit"],
-                entry.get("seconds"),
-                entry.get("first_date"),
-                entry.get("version"),
-                track,
-            ),
-        )
-        db.execute(
-            "INSERT OR IGNORE INTO track_identifiers VALUES (?,?,?,?)",
-            (track, "recording", mbid, source),
-        )
-        for isrc in entry.get("isrcs", []):
-            db.execute(
-                "INSERT OR IGNORE INTO track_identifiers VALUES (?,?,?,?)",
-                (track, "isrc", isrc, source),
+            update(TrackMetadata)
+            .where(TrackMetadata.track_id == track, TrackMetadata.locked == 0)
+            .values(
+                canonical_title=entry["canonical_title"],
+                artist_credit=entry["artist_credit"],
+                duration_seconds=entry.get("seconds"),
+                release_date=entry.get("first_date"),
+                version=entry.get("version"),
             )
+        )
+        identify(
+            db,
+            [
+                (track, "recording", mbid, source),
+                *((track, "isrc", isrc, source) for isrc in entry.get("isrcs", [])),
+            ],
+        )
         for item in entry["editions"]:
             edition(db, track, item, source)
         for link in entry.get("links", []):
             rid = None
             if link.get("release_mbid"):
-                row = db.execute(
-                    """SELECT r.id FROM releases r JOIN release_tracks rt ON rt.release_id=r.id
-                    WHERE r.release_mbid=? AND rt.track_id=?""",
-                    (link["release_mbid"], track),
-                ).fetchone()
-                if not row:
+                rid = db.scalar(
+                    select(Release.id)
+                    .join(ReleaseTrack)
+                    .where(
+                        Release.release_mbid == link["release_mbid"],
+                        ReleaseTrack.track_id == track,
+                    )
+                )
+                if rid is None:
                     raise ValueError("Offer for unrelated release")
-                rid = row[0]
             if not link["url"].startswith("https://"):
                 raise ValueError("Expected HTTPS link")
             db.execute(
-                """INSERT INTO resource_links(track_id,release_id,provider,kind,url,status,
-                country,source,checked_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
-                (
-                    None if rid else track,
-                    rid,
-                    link["provider"],
-                    link["kind"],
-                    link["url"],
-                    link["status"],
-                    link.get("country"),
-                    link["source"],
-                    link["checked_at"],
-                ),
+                insert(ResourceLink)
+                .values(
+                    track_id=None if rid else track,
+                    release_id=rid,
+                    provider=link["provider"],
+                    kind=link["kind"],
+                    url=link["url"],
+                    status=link["status"],
+                    country=link.get("country"),
+                    source=link["source"],
+                    checked_at=link["checked_at"],
+                )
+                .on_conflict_do_nothing()
             )
 
 
 def report(db):
-    result = {}
-    for table in (
-        "track_metadata",
-        "track_identifiers",
-        "research",
-        "albums",
-        "releases",
-        "release_tracks",
-        "resource_links",
-    ):
-        result[table] = db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
-    result["outcomes"] = dict(db.execute("SELECT outcome,count(*) FROM research GROUP BY outcome"))
+    result = {
+        table.__tablename__: db.scalar(select(func.count()).select_from(table))
+        for table in (
+            TrackMetadata,
+            TrackIdentifier,
+            Research,
+            Album,
+            Release,
+            ReleaseTrack,
+            ResourceLink,
+        )
+    }
+    outcomes = select(Research.outcome, func.count()).group_by(Research.outcome)
+    result["outcomes"] = dict(db.execute(outcomes).all())
     return result
 
 
@@ -299,34 +409,45 @@ def content_kind(kind, title, locked=False):
 
 
 def collection(db):
-    """Assemble related records once per read transaction. Support pre-migration readers."""
-    if db.execute("PRAGMA user_version").fetchone()[0] < 4:
-        return {"albums": [], "research": {}, "kinds": {}, "isrcs": {}}
+    """Assemble related records once per read transaction."""
+    from .offers import read_offers
+
+    def rows(statement):
+        return db.execute(statement).mappings()
+
     outcomes = {}
-    for row in db.execute("""SELECT r.*,m.canonical_title,m.artist_credit,m.version
-        FROM research r JOIN track_metadata m USING(track_id) ORDER BY manual, outcome='matched', r.id"""):
+    for row in rows(
+        select(
+            Research,
+            TrackMetadata.canonical_title,
+            TrackMetadata.artist_credit,
+            TrackMetadata.version,
+        )
+        .join(TrackMetadata, TrackMetadata.track_id == Research.track_id)
+        .order_by(Research.manual, Research.outcome == "matched", Research.id)
+    ):
         item = dict(row)
         item["candidates"] = json.loads(item["candidates"])
         item["links"] = []
         outcomes[row["track_id"]] = item
     albums = {
         r["id"]: dict(r, editions=[])
-        for r in db.execute("SELECT * FROM albums ORDER BY title COLLATE NOCASE")
+        for r in rows(select(Album).order_by(Album.title.collate("NOCASE")))
     }
     editions = {}
-    for row in db.execute("SELECT * FROM releases ORDER BY release_date,country,id"):
+    for row in rows(select(Release).order_by(Release.release_date, Release.country, Release.id)):
         edition = dict(row, tracks=[], links=[])
         editions[row["id"]] = edition
         albums[row["album_id"]]["editions"].append(edition)
-    for row in db.execute("SELECT * FROM release_tracks ORDER BY disc,position,track_id"):
+    for row in rows(
+        select(ReleaseTrack).order_by(
+            ReleaseTrack.disc, ReleaseTrack.position, ReleaseTrack.track_id
+        )
+    ):
         editions[row["release_id"]]["tracks"].append(dict(row))
-    details, checks = {}, {}
-    if db.execute("PRAGMA user_version").fetchone()[0] >= 5:
-        from .offers import read_offers
-
-        details, checks = read_offers(db)
+    details, checks = read_offers(db)
     unassigned = defaultdict(list)
-    for row in db.execute("SELECT * FROM resource_links ORDER BY provider"):
+    for row in rows(select(ResourceLink).order_by(ResourceLink.provider)):
         target = editions.get(row["release_id"]) or outcomes.get(row["track_id"])
         link = dict(row)
         if row["id"] in details:
@@ -335,17 +456,31 @@ def collection(db):
             target["links"].append(link)
         elif row["track_id"] is not None:
             unassigned[row["track_id"]].append(link)
+    hints = models.album_hints.c
+    name = func.lower(func.trim(hints.album))
+    ambiguous = (
+        select(hints.track_id).group_by(hints.track_id).having(func.count(name.distinct()) > 1)
+    )
+    shown = func.min(hints.album).label("shown")
     conflicts = defaultdict(list)
-    for row in db.execute("""SELECT track_id,min(album) AS album FROM album_hints
-            WHERE track_id IN (SELECT track_id FROM album_hints
-                GROUP BY track_id HAVING count(DISTINCT lower(trim(album)))>1)
-            GROUP BY track_id,lower(trim(album)) ORDER BY track_id,album"""):
-        conflicts[row["track_id"]].append(row["album"])
+    for track, album in db.execute(
+        select(hints.track_id, shown)
+        .where(hints.track_id.in_(ambiguous))
+        .group_by(hints.track_id, name)
+        .order_by(hints.track_id, shown)
+    ):
+        conflicts[track].append(album)
     isrcs = defaultdict(list)
     for track, value in db.execute(
-        "SELECT DISTINCT track_id,value FROM track_identifiers WHERE scheme='isrc' ORDER BY track_id,value"
+        select(TrackIdentifier.track_id, TrackIdentifier.value)
+        .distinct()
+        .where(TrackIdentifier.scheme == "isrc")
+        .order_by(TrackIdentifier.track_id, TrackIdentifier.value)
     ):
         isrcs[track].append(value)
+    kinds = select(
+        TrackMetadata.track_id, TrackMetadata.kind, Track.title, TrackMetadata.locked
+    ).join(Track)
     return {
         "offer_checks": checks,
         "unassigned_links": dict(unassigned),
@@ -355,8 +490,6 @@ def collection(db):
         "research": outcomes,
         "kinds": {
             track: content_kind(kind, title, locked)
-            for track, kind, title, locked in db.execute(
-                "SELECT m.track_id,m.kind,t.title,m.locked FROM track_metadata m JOIN tracks t ON t.id=m.track_id"
-            )
+            for track, kind, title, locked in db.execute(kinds)
         },
     }

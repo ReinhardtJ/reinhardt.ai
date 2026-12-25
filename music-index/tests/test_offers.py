@@ -1,12 +1,11 @@
 import json
-import sqlite3
-from contextlib import closing
 
 import pytest
+from helpers import open_catalog, run, sql
+from sqlalchemy.exc import IntegrityError
 from typer.testing import CliRunner
 
 from music_index.cli import app
-from music_index.database import connect
 from music_index.enrichment import collection, move_research
 from music_index.offers import apply_offers
 
@@ -42,40 +41,34 @@ def batch():
 
 @pytest.fixture
 def database(tmp_path):
-    with closing(connect(tmp_path / "test.db", create=True)) as db:
-        with db:
-            db.executescript("""
-                INSERT INTO tracks(id,title,artist) VALUES (1,'One','Artist'), (2,'Two','Artist');
-                INSERT INTO albums(id,title,artist) VALUES(3,'Album','Artist');
-                INSERT INTO releases(id,album_id,title) VALUES(4,3,'Release');
-                INSERT INTO release_tracks(release_id,track_id,disc,position,source,confidence)
-                VALUES(4,1,1,1,'test','high');
-                INSERT INTO resource_links(release_id,provider,kind,url,status,source,checked_at)
-                VALUES(4,'TIDAL','stream','https://example.org/s','available','test','2026-01-02');
-            """)
-        yield db
+    db = open_catalog(tmp_path / "test.db", create=True)
+    for statement in [
+        "\n                INSERT INTO tracks(id,title,artist) VALUES (1,'One','Artist'), (2,'Two','Artist')",
+        "\n                INSERT INTO albums(id,title,artist) VALUES(3,'Album','Artist')",
+        "\n                INSERT INTO releases(id,album_id,title) VALUES(4,3,'Release')",
+        "\n                INSERT INTO release_tracks(release_id,track_id,disc,position,source,confidence)\n                VALUES(4,1,1,1,'test','high')",
+        "\n                INSERT INTO resource_links(release_id,provider,kind,url,status,source,checked_at)\n                VALUES(4,'TIDAL','stream','https://example.org/s','available','test','2026-01-02')\n            ",
+    ]:
+        sql(db, statement)
+    return db
 
 
 def test_preview_is_read_only_even_before_migration(database, tmp_path, monkeypatch):
-    database.executescript("""
-        DROP TABLE offer_checks;
-        DROP TABLE offer_formats;
-        DROP TABLE offer_tracks;
-        DROP TABLE offer_details;
-        PRAGMA user_version=4;
-    """)
-    assert collection(database)["offer_checks"] == {}
+    for table in ("offer_checks", "offer_formats", "offer_tracks", "offer_details"):
+        sql(database, f"DROP TABLE {table}")
+    sql(database, "ALTER TABLE playlist_entries DROP COLUMN added_at")
+    sql(database, "DROP TABLE alembic_version")
+    sql(database, "PRAGMA user_version=4")
+    before = (tmp_path / "test.db").read_bytes()
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "test.db"))
     path = tmp_path / "offers.json"
     path.write_text(json.dumps(batch()))
     args = ["offers", str(path)]
     assert CliRunner().invoke(app, args).exit_code == 0
-    assert database.execute("pragma user_version").fetchone()[0] == 4
+    assert (tmp_path / "test.db").read_bytes() == before
     assert CliRunner().invoke(app, [*args, "--apply"]).exit_code == 0
-    assert database.execute("pragma user_version").fetchone()[0] == 7
-    with database:
-        apply_offers(database, batch())
-    data = collection(database)
+    run(database, apply_offers, batch())
+    data = run(database, collection)
     links = data["albums"][0]["editions"][0]["links"]
     assert {x["kind"] for x in links} == {"purchase", "stream"}
     details = next(x["offer"] for x in links if x["kind"] == "purchase")
@@ -104,10 +97,10 @@ def test_preview_is_read_only_even_before_migration(database, tmp_path, monkeypa
 def test_invalid_snapshot_is_atomic(database, changes):
     snapshot = batch()
     snapshot["offers"].append(dict(snapshot["offers"][0], **changes))
-    with pytest.raises((ValueError, sqlite3.IntegrityError)), database:
-        apply_offers(database, snapshot)
-    assert database.execute("select count(*) from resource_links").fetchone()[0] == 1
-    assert not database.execute("select 1 from offer_details").fetchone()
+    with pytest.raises((ValueError, IntegrityError)):
+        run(database, apply_offers, snapshot)
+    assert sql(database, "select count(*) from resource_links") == [(1,)]
+    assert not sql(database, "select 1 from offer_details")
 
 
 def test_checked_offers_follow_merges(database):
@@ -115,12 +108,11 @@ def test_checked_offers_follow_merges(database):
     snapshot["checks"].append(
         dict(snapshot["checks"][0], track_id=1, release_id=None, title="One", outcome="error")
     )
-    with database:
-        apply_offers(database, snapshot)
-        move_research(database, 2, 1)
-    data = collection(database)
+    run(database, apply_offers, snapshot)
+    run(database, move_research, 2, 1)
+    data = run(database, collection)
     assert data["offer_checks"]["t2"][0]["outcome"] == "error"
-    assert database.execute("select track_id from offer_tracks").fetchone()[0] == 2
+    assert sql(database, "select track_id from offer_tracks") == [(2,)]
 
 
 def test_track_without_metadata_can_receive_an_offer(database):
@@ -138,8 +130,7 @@ def test_track_without_metadata_can_receive_an_offer(database):
             price_type="free",
         )
     ]
-    with database:
-        apply_offers(database, data)
-    result = collection(database)
+    run(database, apply_offers, data)
+    result = run(database, collection)
     assert 1 not in result["research"]
     assert result["unassigned_links"][1][0]["offer"]["price_minor"] == 0

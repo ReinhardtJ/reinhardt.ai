@@ -5,8 +5,23 @@ from collections import Counter, defaultdict
 from datetime import date
 from pathlib import PurePosixPath
 
+from sqlalchemy import delete, func, null, or_, select, union_all, update
+from sqlalchemy.dialects.sqlite import insert
+
+from . import models
 from .enrichment import move_research
 from .metadata import CHECKED, CORE
+from .models import (
+    ExternalTrack,
+    File,
+    FilePath,
+    Playlist,
+    PlaylistEntry,
+    Procurement,
+    SeparateTrack,
+    Tag,
+    Track,
+)
 from .text import core_title, folded
 
 PLACEHOLDERS = {"unknown", "unknown artist", "unknown album", "unknown title", "unbekannt"}
@@ -14,23 +29,34 @@ PLACEHOLDERS = {"unknown", "unknown artist", "unknown album", "unknown title", "
 
 def library(db):
     memberships = defaultdict(list)
-    if db.execute("PRAGMA user_version").fetchone()[0] >= 2:
-        for item in db.execute("""
-            SELECT e.track_id, p.id, p.name, p.platform, p.url AS playlist_url,
-                   pe.position, e.external_id, e.url, e.duration_seconds
-            FROM playlist_entries pe JOIN playlists p ON p.id=pe.playlist_id
-            JOIN external_tracks e ON e.id=pe.external_track_id
-            ORDER BY p.id, pe.position
-        """):
-            memberships[item["track_id"]].append(dict(item))
-    for row in db.execute(
-        "SELECT * FROM library ORDER BY artist COLLATE NOCASE, title COLLATE NOCASE, id"
-    ):
+    entries = (
+        select(
+            ExternalTrack.track_id,
+            Playlist.id,
+            Playlist.name,
+            Playlist.platform,
+            Playlist.url.label("playlist_url"),
+            PlaylistEntry.position,
+            ExternalTrack.external_id,
+            ExternalTrack.url,
+            ExternalTrack.duration_seconds,
+        )
+        .select_from(PlaylistEntry)
+        .join(Playlist)
+        .join(ExternalTrack)
+        .order_by(Playlist.id, PlaylistEntry.position)
+    )
+    for item in db.execute(entries).mappings():
+        memberships[item["track_id"]].append(dict(item))
+    view = models.library
+    tracks = select(view).order_by(
+        view.c.artist.collate("NOCASE"), view.c.title.collate("NOCASE"), view.c.id
+    )
+    for row in db.execute(tracks).mappings():
         track = dict(row)
         track["playlists"] = memberships[row["id"]]
         if not track["sha256"] and track["playlists"]:
             track["duration_seconds"] = track["playlists"][0]["duration_seconds"]
-        del track["position"]
         for flag in ("present", "lossless", "has_cover", "is_video"):
             if track[flag] is not None:
                 track[flag] = bool(track[flag])
@@ -83,19 +109,15 @@ def matches(
 
 def details(db, track):
     digest = track["sha256"]
-    paths = [
-        r[0]
-        for r in db.execute(
-            "SELECT path FROM paths WHERE sha256=? AND present ORDER BY path", (digest,)
-        )
-    ]
-    tags = {
-        name: json.loads(value)
-        for name, value in db.execute(
-            "SELECT name, value_json FROM tags WHERE sha256=? ORDER BY name", (digest,)
-        )
-    }
-    return dict(track, paths=paths, tags=tags)
+    paths = db.scalars(
+        select(FilePath.path)
+        .where(FilePath.sha256 == digest, FilePath.present == 1)
+        .order_by(FilePath.path)
+    ).all()
+    tags = db.execute(
+        select(Tag.name, Tag.value_json).where(Tag.sha256 == digest).order_by(Tag.name)
+    )
+    return dict(track, paths=paths, tags={name: json.loads(value) for name, value in tags})
 
 
 def stats(db):
@@ -106,7 +128,7 @@ def stats(db):
         "tracks": len(tracks),
         "local": len(local),
         "missing": len(tracks) - len(local),
-        "paths": db.execute("SELECT count(*) FROM paths WHERE present").fetchone()[0],
+        "paths": db.scalar(select(func.count()).select_from(FilePath).where(FilePath.present == 1)),
         "videos": sum(bool(t["is_video"]) for t in local),
         "codecs": dict(Counter(t["codec"] for t in local)),
         "original": dict(Counter(t["original"] for t in local)),
@@ -122,16 +144,47 @@ def stats(db):
 
 
 def separated(db):
-    return {tuple(r) for r in db.execute("SELECT a, b FROM separate_tracks")}
+    return {tuple(r) for r in db.execute(select(SeparateTrack.a, SeparateTrack.b))}
+
+
+def same_recording(title, artist, seconds, *others):
+    """Select tracks with exactly this artist and title, at most 2 seconds apart.
+
+    Searches the index and platform entries, plus other selects of (id, title, artist, duration).
+    """
+    view = models.library.c
+    names = union_all(
+        select(view.id, view.title, view.artist, view.duration_seconds),
+        select(
+            ExternalTrack.track_id,
+            ExternalTrack.title,
+            ExternalTrack.artist,
+            ExternalTrack.duration_seconds,
+        ),
+        *others,
+    ).subquery()
+    return (
+        select(names.c.id)
+        .distinct()
+        .where(
+            func.fold(names.c.title) == folded(title),
+            func.fold(names.c.artist) == folded(artist),
+            func.abs(names.c.duration_seconds - seconds) <= 2,
+        )
+    )
 
 
 def similar(db, tolerance=3):
     """Pairs of tracks with the same core title (any of their names) and similar length."""
     names, lengths = defaultdict(set), defaultdict(set)
     for track_id, title, artist, duration in db.execute(
-        """SELECT id, title, artist, NULL FROM tracks
-           UNION ALL SELECT track_id, title, artist, duration_seconds FROM files
-           UNION ALL SELECT track_id, title, artist, duration_seconds FROM external_tracks"""
+        union_all(
+            select(Track.id, Track.title, Track.artist, null()),
+            *(
+                select(t.track_id, t.title, t.artist, t.duration_seconds)
+                for t in (File, ExternalTrack)
+            ),
+        )
     ):
         if key := core_title(title, artist):
             names[key].add(track_id)
@@ -158,8 +211,10 @@ def similar(db, tolerance=3):
 
 def duplicates(db):
     groups = defaultdict(list)
-    for row in db.execute("SELECT sha256,path FROM paths WHERE present ORDER BY path"):
-        groups["sha256", row["sha256"]].append(row["path"])
+    for digest, path in db.execute(
+        select(FilePath.sha256, FilePath.path).where(FilePath.present == 1).order_by(FilePath.path)
+    ):
+        groups["sha256", digest].append(path)
     for t in library(db):
         if not t["present"]:
             continue
@@ -177,49 +232,66 @@ def duplicates(db):
 
 def refresh_titles(db, track_id=None):
     """Show the tags of the active local version, if there is a readable one."""
-    db.execute(
-        """UPDATE tracks SET (title,artist,album)=(f.title,f.artist,f.album)
-           FROM library l JOIN files f ON f.sha256=l.sha256
-           WHERE tracks.id=l.id AND l.present AND f.error IS NULL AND (:id IS NULL OR l.id=:id)
-           AND (tracks.title,tracks.artist,tracks.album) IS NOT (f.title,f.artist,f.album)""",
-        {"id": track_id},
+    view = models.library.c
+    statement = (
+        update(Track)
+        .where(
+            Track.id == view.id,
+            view.present == 1,
+            File.sha256 == view.sha256,
+            File.error.is_(None),
+            or_(
+                Track.title.is_distinct_from(File.title),
+                Track.artist.is_distinct_from(File.artist),
+                Track.album.is_distinct_from(File.album),
+            ),
+        )
+        .values(title=File.title, artist=File.artist, album=File.album)
     )
+    if track_id is not None:
+        statement = statement.where(Track.id == track_id)
+    db.execute(statement)
 
 
 def merge(db, keep, drop):
     """Move files, platform entries and notes of one track into another, then remove it."""
     if keep == drop:
         raise ValueError("Cannot merge a track into itself")
-    rows = {
-        r["id"]: r
-        for r in db.execute("SELECT id, notes FROM tracks WHERE id IN (?,?)", (keep, drop))
+    notes = {
+        r.id: r.notes
+        for r in db.execute(select(Track.id, Track.notes).where(Track.id.in_((keep, drop))))
     }
-    if len(rows) != 2:
-        raise ValueError(f"Unknown track {drop if keep in rows else keep}")
+    if len(notes) != 2:
+        raise ValueError(f"Unknown track {drop if keep in notes else keep}")
     if (min(keep, drop), max(keep, drop)) in separated(db):
         raise ValueError(f"Tracks {keep} and {drop} are marked as separate")
-    notes = "\n".join(n for n in (rows[keep]["notes"], rows[drop]["notes"]) if n) or None
     move_research(db, keep, drop)
-    for table in ("files", "external_tracks"):
-        db.execute(f"UPDATE {table} SET track_id=? WHERE track_id=?", (keep, drop))
+    for table in (File, ExternalTrack):
+        db.execute(update(table).where(table.track_id == drop).values(track_id=keep))
     # A shopping-list entry follows the merged track; if both were listed, the better place stays.
-    db.execute(
-        """UPDATE procurement SET position=min(position, coalesce(
-               (SELECT position FROM procurement WHERE track_id=?), position)) WHERE track_id=?""",
-        (drop, keep),
-    )
-    db.execute("UPDATE OR IGNORE procurement SET track_id=? WHERE track_id=?", (keep, drop))
-    db.execute("DELETE FROM procurement WHERE track_id=?", (drop,))
-    db.execute("UPDATE tracks SET notes=? WHERE id=?", (notes, keep))
-    for a, b in db.execute(
-        "DELETE FROM separate_tracks WHERE ? IN (a,b) RETURNING a, b", (drop,)
-    ).fetchall():
-        other = b if a == drop else a
+    places = db.scalars(
+        select(Procurement.position)
+        .where(Procurement.track_id.in_((keep, drop)))
+        .order_by(Procurement.position)
+    ).all()
+    if len(places) == 2:
+        db.execute(delete(Procurement).where(Procurement.track_id == drop))
+    if places:
         db.execute(
-            "INSERT OR IGNORE INTO separate_tracks VALUES (?,?)",
-            (min(keep, other), max(keep, other)),
+            update(Procurement)
+            .where(Procurement.track_id.in_((keep, drop)))
+            .values(track_id=keep, position=places[0])
         )
-    db.execute("DELETE FROM tracks WHERE id=?", (drop,))
+    joined = "\n".join(n for n in (notes[keep], notes[drop]) if n) or None
+    db.execute(update(Track).where(Track.id == keep).values(notes=joined))
+    removed = db.execute(
+        delete(SeparateTrack)
+        .where(or_(SeparateTrack.a == drop, SeparateTrack.b == drop))
+        .returning(SeparateTrack.a, SeparateTrack.b)
+    ).all()
+    for a, b in removed:
+        separate(db, keep, b if a == drop else a)
+    db.execute(delete(Track).where(Track.id == drop))
     refresh_titles(db, keep)
 
 
@@ -228,9 +300,9 @@ def separate(db, a, b, undo=False):
     if a == b:
         raise ValueError("Need two different tracks")
     if undo:
-        db.execute("DELETE FROM separate_tracks WHERE a=? AND b=?", (a, b))
+        db.execute(delete(SeparateTrack).where(SeparateTrack.a == a, SeparateTrack.b == b))
     else:
-        db.execute("INSERT OR IGNORE INTO separate_tracks VALUES (?,?)", (a, b))
+        db.execute(insert(SeparateTrack).values(a=a, b=b).on_conflict_do_nothing())
 
 
 ORIGINAL_STATUSES = ("yes", "no", "unknown")
@@ -242,19 +314,22 @@ def mark_original(db, track_id, status, source=None, purchased_on=None, *, expec
         raise ValueError("Status must be yes, no or unknown")
     if purchased_on:
         purchased_on = date.fromisoformat(purchased_on).isoformat()
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        versions = db.execute(
-            """SELECT DISTINCT sha256, original FROM files JOIN paths USING(sha256)
-               WHERE track_id=? AND present""",
-            (track_id,),
-        ).fetchall()
-        if len(versions) != 1:
-            raise ValueError("Expected exactly one local file version for this track")
-        if expected is not None and tuple(versions[0]) != expected:
-            raise ValueError("File or original status changed")
-        db.execute(
-            """UPDATE files SET original=?, source=coalesce(?,source),
-               purchased_on=coalesce(?,purchased_on) WHERE sha256=?""",
-            (status, source, purchased_on, versions[0][0]),
+    versions = db.execute(
+        select(File.sha256, File.original)
+        .distinct()
+        .join(FilePath)
+        .where(File.track_id == track_id, FilePath.present == 1)
+    ).all()
+    if len(versions) != 1:
+        raise ValueError("Expected exactly one local file version for this track")
+    if expected is not None and tuple(versions[0]) != expected:
+        raise ValueError("File or original status changed")
+    db.execute(
+        update(File)
+        .where(File.sha256 == versions[0].sha256)
+        .values(
+            original=status,
+            source=func.coalesce(source, File.source),
+            purchased_on=func.coalesce(purchased_on, File.purchased_on),
         )
+    )
