@@ -19,7 +19,10 @@ STORAGEBOX_HOST="${STORAGEBOX_HOST:-$STORAGEBOX_USER.your-storagebox.de}"
 echo "== 1. Data layout"
 install -d -m 755 /srv/data /srv/data/immich /srv/data/navidrome
 install -d -m 700 /srv/backrest /srv/backrest/config /srv/backrest/data /srv/backrest/cache /srv/backrest/ssh
-# Service data dirs are created by the services themselves on first start.
+# Create this with the right owner up front: Docker would create a missing directory as root,
+# and the container (user 1000) could then not write to it.
+install -d -m 750 -o 1000 -g 1000 /srv/data/music-index
+# Other service data dirs are created by the services themselves on first start.
 
 echo "== 2. SSH hardening"
 cat > /etc/ssh/sshd_config.d/10-no-password.conf <<'EOF'

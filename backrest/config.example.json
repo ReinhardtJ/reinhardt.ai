@@ -40,6 +40,7 @@
       "paths": [
         "/sources/coolify",
         "/sources/data/immich/library",
+        "/sources/data/music-index",
         "/sources/data/navidrome"
       ],
       "excludes": [

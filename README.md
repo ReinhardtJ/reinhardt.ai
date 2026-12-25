@@ -34,7 +34,8 @@ Setup and approval rules are in `host/omp/`.
 - **Health:** every service has a healthcheck, Coolify shows healthy/unhealthy and notifies via Telegram.
 - **Backups:** Backrest runs restic nightly at 04:00 (prune/check weekly). Immich and Navidrome write consistent
   database dumps before that (Immich: daily DB dump into `library/backups`, Navidrome: 03:30),
-  Coolify backs up its own database at 03:00.
+  Coolify backs up its own database at 03:00. The Music Index has no dump: Backrest uploads its live SQLite file
+  directly. That is safe as long as nothing writes to it meanwhile, so do not run imports or edits around 04:00.
 - **Host setup:** `host/bootstrap.sh` (SSH hardening, port lockdown, `tailscale serve`, directory layout).
 - **Proxy config:** `coolify/proxy.docker-compose.yml` is a reference copy of Coolify's Traefik config
   (adds a 1 h read timeout so large Immich uploads do not fail with 502).
