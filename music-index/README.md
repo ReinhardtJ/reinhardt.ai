@@ -27,14 +27,14 @@ a prioritized shopping list in the web UI decides what comes next.
 src/music_index/      Python package
   cli.py              Typer CLI (`music …`)
   scanner.py          inventory of one directory tree
-  metadata.py         embedded tags via mutagen
+  metadata.py         embedded tags and covers via mutagen
   audio_hash.py       hash of the encoded audio, independent of tags
   playlists.py        import of ordered playlist snapshots
   catalog.py          queries, merge/separate, provenance
   enrichment.py       classification, identifiers, reviewed research imports
   offers.py           reviewed purchase and download snapshots
   sync/               follows the music folder and Navidrome playlists
-    playlists.py      rules, pure functions without database access
+    rules.py          decisions, pure functions without database access
     navidrome.py      reads Navidrome's database
     index.py          loads and saves playlists in the catalog
     state.py          keeps the last outcome and open issues in the catalog

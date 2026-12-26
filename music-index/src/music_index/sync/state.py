@@ -7,7 +7,7 @@ from sqlalchemy.dialects.sqlite import insert
 
 from ..database import many
 from ..models import SyncIssue, SyncState
-from .playlists import Issue
+from .rules import Issue
 
 STALE_AFTER = timedelta(hours=1)
 

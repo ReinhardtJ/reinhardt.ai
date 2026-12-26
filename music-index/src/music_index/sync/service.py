@@ -12,7 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from .. import scanner
 from ..database import open_engine, reason
 from . import index, state
-from .playlists import ServerState, SourceUnavailable, changes, open_issues, plan
+from .rules import ServerState, SourceUnavailable, changes, open_issues, plan
 
 # Failures of the environment, which a later attempt may not see again.
 SYNC_ERRORS = (ValueError, sqlite3.Error, SQLAlchemyError, OSError)

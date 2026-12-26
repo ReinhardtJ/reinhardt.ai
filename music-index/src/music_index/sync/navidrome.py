@@ -5,7 +5,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .playlists import ServerPlaylist, ServerState, Song, SourceUnavailable
+from .rules import ServerPlaylist, ServerState, Song, SourceUnavailable
 
 # NaviBeat regenerates its mixes daily and signs them in the comment.
 GENERATED_MARK = "\nnb1:"

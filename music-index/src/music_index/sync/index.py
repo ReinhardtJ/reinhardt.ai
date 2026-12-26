@@ -7,7 +7,7 @@ from sqlalchemy.dialects.sqlite import insert
 
 from ..database import many
 from ..models import ExternalTrack, File, FilePath, Playlist, PlaylistEntry
-from .playlists import Entry, IndexedPlaylist, Plan, Song
+from .rules import Entry, IndexedPlaylist, Plan, Song
 
 PLATFORM = "Navidrome"
 

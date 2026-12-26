@@ -2,7 +2,6 @@
 
 Edits of the shopping list, original status and sync issues are accepted from the app's own origin."""
 
-import base64
 import stat
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -13,7 +12,6 @@ from threading import BoundedSemaphore
 from urllib.parse import urlsplit
 
 import mutagen
-from mutagen.flac import Picture
 from PIL import Image, ImageOps
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
@@ -28,7 +26,7 @@ from starlette.routing import Route
 from . import catalog, enrichment, models, procurement
 from .database import is_current, open_engine
 from .exchange import ExchangeRates
-from .metadata import MEDIA_TYPES
+from .metadata import MEDIA_TYPES, embedded_image
 from .models import File, FilePath
 from .sync import state as sync_state
 
@@ -57,23 +55,6 @@ def same_origin(request):
     origin = request.headers.get("origin")
     if not origin or urlsplit(origin).netloc != request.headers.get("host"):
         raise HTTPException(403)
-
-
-def embedded_image(path):
-    audio = mutagen.File(path)
-    tags = getattr(audio, "tags", None) or {}
-    pictures = getattr(audio, "pictures", None)
-    if not pictures and hasattr(tags, "getall"):
-        pictures = tags.getall("APIC")
-    if pictures:
-        return next((p for p in pictures if p.type == 3), pictures[0]).data
-    if tags.get("covr"):
-        return bytes(tags["covr"][0])
-    if tags.get("metadata_block_picture"):
-        return Picture(base64.b64decode(tags["metadata_block_picture"][0])).data
-    if tags.get("coverart"):
-        return base64.b64decode(tags["coverart"][0])
-    raise ValueError("No embedded cover")
 
 
 @lru_cache(maxsize=256)

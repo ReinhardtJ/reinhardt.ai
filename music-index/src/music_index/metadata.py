@@ -1,9 +1,10 @@
-"""Read the embedded tags. Never infer tags or provenance from filenames."""
+"""Read the embedded tags and covers. Never infer tags or provenance from filenames."""
 
+import base64
 from pathlib import Path
 
 import mutagen
-from mutagen.flac import FLAC
+from mutagen.flac import FLAC, Picture
 from mutagen.id3 import APIC, ID3, PRIV, UFID
 from mutagen.mp4 import MP4, Atoms, MP4Cover
 
@@ -148,3 +149,20 @@ def read_metadata(path: Path):
         ),
     )
     return fields, tags
+
+
+def embedded_image(path):
+    audio = mutagen.File(path)
+    tags = getattr(audio, "tags", None) or {}
+    pictures = getattr(audio, "pictures", None)
+    if not pictures and hasattr(tags, "getall"):
+        pictures = tags.getall("APIC")
+    if pictures:
+        return next((p for p in pictures if p.type == 3), pictures[0]).data
+    if tags.get("covr"):
+        return bytes(tags["covr"][0])
+    if tags.get("metadata_block_picture"):
+        return Picture(base64.b64decode(tags["metadata_block_picture"][0])).data
+    if tags.get("coverart"):
+        return base64.b64decode(tags["coverart"][0])
+    raise ValueError("No embedded cover")

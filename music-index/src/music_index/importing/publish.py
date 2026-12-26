@@ -8,8 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ..database import copy, is_current, open_engine
-from ..metadata import CHECKED
-from ..web import embedded_image
+from ..metadata import CHECKED, embedded_image
 from . import sha256
 from .index import record
 from .plan import plan, safe_path

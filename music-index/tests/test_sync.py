@@ -11,9 +11,9 @@ from typer.testing import CliRunner
 
 from music_index import catalog, cli, scanner, web
 from music_index.cli import app
-from music_index.sync import playlists, service, state
+from music_index.sync import rules, service, state
 from music_index.sync.navidrome import read_playlists
-from music_index.sync.playlists import (
+from music_index.sync.rules import (
     IndexedPlaylist,
     ServerPlaylist,
     ServerState,
@@ -42,7 +42,7 @@ def decide(state, before=None, now=NOW, unknown=()):
     def find_track(item):
         return None if item.id in unknown else ord(item.id)
 
-    return playlists.plan(state, {"p": before} if before else {}, find_track, now)
+    return rules.plan(state, {"p": before} if before else {}, find_track, now)
 
 
 def dates(playlist):
@@ -64,7 +64,7 @@ def test_order_name_and_repetition_keep_dates():
     assert decide(server("a", "b"), before, LATER).unchanged == 1
     (after,) = decide(server("b", "a", "a", name="New"), before, LATER).save
     assert dates(after) == [("b", FIRST), ("a", FIRST), ("a", SECOND)]
-    assert playlists.changes(before, after) == {
+    assert rules.changes(before, after) == {
         "name": "New",
         "renamed_from": "List",
         "added": ["A"],
@@ -89,19 +89,19 @@ def test_songs_lost_by_the_server_are_reported():
 
 
 def test_losses_stay_open_until_resolved():
-    lost = playlists.Issue("lost_on_server", "p", "List", "C", ord("c"))
-    stale = playlists.Issue("unknown_file", "p", "List", "D", path="d.mp3")
+    lost = rules.Issue("lost_on_server", "p", "List", "C", ord("c"))
+    stale = rules.Issue("unknown_file", "p", "List", "D", path="d.mp3")
     result = decide(server("a"))
     (without,) = result.save
     (back,) = decide(server("a", "c")).save
-    assert playlists.open_issues([lost, stale], result, {"p": without}) == [lost]
-    assert playlists.open_issues([lost], result, {"p": back}) == []
-    assert playlists.open_issues([lost], result, {}) == []
+    assert rules.open_issues([lost, stale], result, {"p": without}) == [lost]
+    assert rules.open_issues([lost], result, {"p": back}) == []
+    assert rules.open_issues([lost], result, {}) == []
 
 
 def test_deleted_playlist_is_removed():
     before = IndexedPlaylist("gone", "Gone", "u", ())
-    result = playlists.plan(server("a"), {"gone": before}, lambda _: 1, NOW)
+    result = rules.plan(server("a"), {"gone": before}, lambda _: 1, NOW)
     assert result.remove == [before]
 
 
