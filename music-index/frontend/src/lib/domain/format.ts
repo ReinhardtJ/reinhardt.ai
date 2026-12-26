@@ -27,6 +27,9 @@ export function formatTotalDuration(seconds: number) {
 export const formatTimestamp = (unixSeconds: number) =>
   new Date(unixSeconds * 1000).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" });
 
+export const formatDate = (iso: string) =>
+  new Date(iso).toLocaleDateString("de-DE", { dateStyle: "medium" });
+
 /** Plain display of a possibly missing value, as the detail fields show it. */
 export const display = (value: unknown) => String(value ?? "—");
 

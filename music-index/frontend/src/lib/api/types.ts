@@ -19,6 +19,8 @@ export interface PlaylistMembership {
   platform: string;
   playlist_url: string;
   position: number;
+  /** When the platform says it was added (UTC), null if unknown. */
+  added_at: string | null;
   external_id: string | null;
   url: string | null;
   duration_seconds: number | null;

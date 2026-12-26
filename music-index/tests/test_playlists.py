@@ -79,6 +79,7 @@ def test_added_at_survives_reimport(tmp_path):
     load(entry("a", added_at="2024-05-01T12:00:00+02:00"), entry("b"))
     first = "2024-05-01T10:00:00Z"
     assert dates() == [("a", first), ("b", None)]
+    assert [t["playlists"][0]["added_at"] for t in run(db, library)] == [first, None]
 
     # Known dates follow the track through a reorder without dates.
     load(entry("b"), entry("a", added_at=None))

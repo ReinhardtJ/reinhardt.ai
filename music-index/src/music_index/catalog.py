@@ -37,6 +37,7 @@ def library(db):
             Playlist.platform,
             Playlist.url.label("playlist_url"),
             PlaylistEntry.position,
+            PlaylistEntry.added_at,
             ExternalTrack.external_id,
             ExternalTrack.url,
             ExternalTrack.duration_seconds,
