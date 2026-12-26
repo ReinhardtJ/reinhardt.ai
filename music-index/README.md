@@ -18,6 +18,8 @@ a prioritized shopping list in the web UI decides what comes next.
   Remixes, edits, live recordings and extended mixes stay separate, and `music separate` marks pairs
   that only look alike.
 - **Provenance is never guessed.** Codec, bitrate or tags alone never mark a file as a purchased original.
+  It follows the encoded audio: tag edits and renames keep the track, original status, source and
+  purchase date, while other audio at the same path keeps only the track.
 
 ## Layout
 
@@ -26,6 +28,7 @@ src/music_index/      Python package
   cli.py              Typer CLI (`music …`)
   scanner.py          inventory of one directory tree
   metadata.py         embedded tags via mutagen
+  audio_hash.py       hash of the encoded audio, independent of tags
   playlists.py        import of ordered playlist snapshots
   catalog.py          queries, merge/separate, provenance
   enrichment.py       classification, identifiers, reviewed research imports
@@ -45,7 +48,7 @@ tests/                pytest suite
 | Table | Content |
 |---|---|
 | `tracks` | one entry per recording, with title, artist, album and free-form `notes` |
-| `files`, `paths`, `tags` | local files (by SHA-256), their paths and raw tags |
+| `files`, `paths`, `tags` | local files (by SHA-256, with an `audio_hash` that ignores tags and covers), their paths and raw tags |
 | `playlists`, `playlist_entries`, `external_tracks` | imported playlists in order with the date each track was added (`added_at`, if known), and the platform entries behind them |
 | `separate_tracks` | pairs confirmed as different recordings |
 | `track_metadata` | content kind (song, DJ mix, radio show, …), canonical title, version, genre |

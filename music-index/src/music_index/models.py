@@ -69,9 +69,12 @@ class File(Base):
     has_cover: Mapped[int | None]
     missing_tags: Mapped[str]
     error: Mapped[str | None]
+    # The encoded audio without tags and covers, NULL if not determined.
+    audio_hash: Mapped[str | None]
 
 
 Index("files_track", File.track_id)
+Index("files_audio", File.audio_hash)
 
 
 class FilePath(Base):

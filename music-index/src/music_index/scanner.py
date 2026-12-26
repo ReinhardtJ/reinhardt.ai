@@ -7,10 +7,11 @@ from collections import Counter
 from pathlib import Path
 
 import mutagen
-from sqlalchemy import Connection, bindparam, delete, exists, func, or_, select, update
+from sqlalchemy import Connection, bindparam, delete, exists, func, or_, select, text, update
 from sqlalchemy.dialects.sqlite import insert
 
 from . import catalog
+from .audio_hash import audio_hash
 from .database import many
 from .metadata import CHECKED, EXTENSIONS, FIELDS, read_metadata
 from .models import File, FilePath, SeparateTrack, Tag, Track
@@ -34,7 +35,7 @@ def signature(path: Path):
     return stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
-def save_metadata(db, path, digest, size, track_id):
+def save_metadata(db, path, digest, size, track_id, audio=None):
     fields = dict.fromkeys(
         (
             *FIELDS,
@@ -57,6 +58,7 @@ def save_metadata(db, path, digest, size, track_id):
         fields["error"] = f"{type(exc).__name__}: {exc}"
         tags = {}
     fields["missing_tags"] = json.dumps([k for k in CHECKED if not fields.get(k)])
+    fields["audio_hash"] = audio or audio_hash(path)
     if track_id is None:
         track_id = db.scalar(insert(Track).values(title=None).returning(Track.id))
     db.execute(
@@ -163,7 +165,38 @@ def scan(db: Connection, root: Path, *, full=False, allow_empty=False):
 
     # Resolve all hashes first so a rename, swap or copy wins over path matching.
     current = {digest for digest, _ in files.values()}
-    known = dict(db.execute(select(File.sha256, File.track_id)).all())
+    versions = {
+        r.sha256: r
+        for r in db.execute(
+            select(
+                File.sha256,
+                File.track_id,
+                File.audio_hash,
+                File.original,
+                File.source,
+                File.purchased_on,
+            ).order_by(text("files.rowid"))
+        )
+    }
+    known = {digest: r.track_id for digest, r in versions.items()}
+    audio = {digest: r.audio_hash for digest, r in versions.items()}
+    unidentified = {}
+    for relative, (digest, _) in files.items():
+        if digest not in unidentified and (full or audio.get(digest) is None):
+            audio[digest] = unidentified[digest] = audio_hash(root / relative)
+    many(
+        db,
+        update(File)
+        .where(File.sha256 == bindparam("digest"))
+        .values(audio_hash=bindparam("audio")),
+        (
+            {"digest": digest, "audio": value}
+            for digest, value in unidentified.items()
+            if digest in versions and value != versions[digest].audio_hash
+        ),
+    )
+    sources = retagged(files, old, versions, audio)
+    claimed = {source.sha256 for source in sources.values()}
     changed = [p for p in old if p not in files or files[p][0] != old[p].sha256]
     many(
         db,
@@ -179,18 +212,31 @@ def scan(db: Connection, root: Path, *, full=False, allow_empty=False):
         if digest not in known or (full and digest not in scanned):
             previous = old.get(relative)
             track_id = known.get(digest)
+            if track_id is None and digest in sources:
+                track_id = sources[digest].track_id
             if track_id is None and previous:
                 prior = previous.sha256
-                if prior not in current and old_counts[prior] == 1:
-                    # A replacement at a unique path keeps its track but not its provenance.
+                if prior not in current and prior not in claimed and old_counts[prior] == 1:
+                    # Other audio at a unique path keeps its track but not its provenance.
                     track_id = previous.track_id
-            known[digest] = save_metadata(db, path, digest, stamp[0], track_id)
+            known[digest] = save_metadata(db, path, digest, stamp[0], track_id, audio[digest])
             if track_id is None:
                 created.append(known[digest])
             scanned.add(digest)
         if stamp != signature(path):
             raise ValueError(f"File changed while scanning: {relative}. Please retry.")
     save_paths(db, ((path, digest, *stamp[1:]) for path, (digest, stamp) in files.items()))
+    for digest, source in sources.items():
+        if source.original != "unknown":
+            db.execute(
+                update(File)
+                .where(File.sha256 == digest)
+                .values(
+                    original=source.original,
+                    source=source.source,
+                    purchased_on=source.purchased_on,
+                )
+            )
     # A new file for a known song (e.g. a purchase) completes that entry.
     attached = 0
     for track_id in created:
@@ -209,8 +255,40 @@ def scan(db: Connection, root: Path, *, full=False, allow_empty=False):
         "paths": len(files),
         "hashed": hashed,
         "new_files": new,
+        "retagged": len(sources),
         "attached": attached,
         "new_tracks": len(created) - attached,
         "removed_paths": len(old.keys() - files.keys()),
         "errors": errors,
     }
+
+
+def retagged(files, old, versions, audio):
+    """Map digests that just appeared to the earlier version with the same audio, if it is clear.
+
+    `versions` lists all known files, oldest first. A copy with other tags next to an unchanged
+    file is not a retagged version of it.
+    """
+    current = {digest for digest, _ in files.values()}
+    vanished = {r.sha256 for r in old.values()} - current
+    live = {versions[digest].track_id for digest in current if digest in versions}
+    gone = {}
+    for digest, version in versions.items():
+        if digest in vanished or (digest not in current and version.track_id not in live):
+            gone.setdefault(version.audio_hash, []).append(version)
+    before = {r.sha256 for r in old.values()}
+    sources = {}
+    for relative, (digest, _) in files.items():
+        if digest in before or digest in sources or not audio[digest]:
+            continue
+        previous = versions.get(old[relative].sha256) if relative in old else None
+        if previous and audio[previous.sha256] == audio[digest]:
+            candidates = [previous]
+        else:
+            candidates = gone.get(audio[digest], [])
+            candidates = [c for c in candidates if c.sha256 in vanished] or candidates
+        if digest in versions:
+            candidates = [c for c in candidates if c.track_id == versions[digest].track_id]
+        if len({c.track_id for c in candidates}) == 1:
+            sources[digest] = candidates[-1]
+    return sources

@@ -30,10 +30,10 @@ def db(tmp_path):
     return open_catalog(tmp_path / "index.db", create=True)
 
 
-def song(path, title="Überall", artist="Fünf", extra="1"):
+def song(path, title="Überall", artist="Fünf", extra="1", sample=0):
     with wave.open(str(path), "wb") as stream:
         stream.setparams((1, 2, 8000, 0, "NONE", "NONE"))
-        stream.writeframes(bytes(1600))
+        stream.writeframes(bytes([sample]) * 1600)
     sound = WAVE(path)
     sound.add_tags()
     for item in [
@@ -98,21 +98,106 @@ def test_move_copy_and_restore(db, root):
     assert restored["purchased_on"] == "2026-01-05" and restored["present"]
 
 
-def test_new_version_does_not_inherit_provenance(db, root):
+def test_new_audio_does_not_inherit_provenance(db, root):
     path = song(root / "a.wav")
     initial = path.read_bytes()
     run(db, scanner.scan, root)
     sql(db, "UPDATE tracks SET notes='keep'")
     run(db, catalog.mark_original, 1, "no")
-    song(path, "New tag")
-    run(db, scanner.scan, root)
+    song(path, "New audio", sample=1)
+    assert run(db, scanner.scan, root)["retagged"] == 0
     (new,) = run(db, catalog.library)
-    assert new["id"] == 1 and new["title"] == "New tag"
+    assert new["id"] == 1 and new["title"] == "New audio"
     assert new["original"] == "unknown" and new["notes"] == "keep"
     path.write_bytes(initial)
     run(db, scanner.scan, root)
     (restored,) = run(db, catalog.matches, non_original=True)
     assert restored["title"] == "Überall"
+
+
+def provenance(db):
+    return [
+        (t["id"], t["path"], t["title"], t["original"], t["source"], t["purchased_on"])
+        for t in run(db, catalog.library)
+        if t["present"]
+    ]
+
+
+def test_tag_edit_and_rename_keep_provenance(db, root):
+    path = song(root / "a.wav")
+    initial = path.read_bytes()
+    run(db, scanner.scan, root)
+    run(db, catalog.mark_original, 1, "yes", "Bandcamp", "2026-01-05")
+    bought = ("yes", "Bandcamp", "2026-01-05")
+
+    song(path, "Tags")
+    assert run(db, scanner.scan, root)["retagged"] == 1
+    assert provenance(db) == [(1, "a.wav", "Tags", *bought)]
+
+    path.unlink()
+    song(root / "b.wav", "Tags and name")
+    assert run(db, scanner.scan, root)["new_tracks"] == 0
+    assert provenance(db) == [(1, "b.wav", "Tags and name", *bought)]
+
+    # A later decision also applies when earlier tags come back.
+    run(db, catalog.mark_original, 1, "no", "YouTube")
+    (root / "b.wav").write_bytes(initial)
+    run(db, scanner.scan, root)
+    assert provenance(db) == [(1, "b.wav", "Überall", "no", "YouTube", "2026-01-05")]
+
+    # The track is recognized after an absence as well.
+    (root / "b.wav").unlink()
+    run(db, scanner.scan, root, allow_empty=True)
+    song(root / "c.wav", "Back")
+    run(db, scanner.scan, root)
+    assert provenance(db) == [(1, "c.wav", "Back", "no", "YouTube", "2026-01-05")]
+
+
+def test_retagged_files_with_swapped_paths(db, root):
+    song(root / "a.wav", "A", sample=1)
+    song(root / "b.wav", "B", sample=2)
+    run(db, scanner.scan, root)
+    run(db, catalog.mark_original, 1, "yes", "Bandcamp")
+    song(root / "a.wav", "New B", sample=2)
+    song(root / "b.wav", "New A", sample=1)
+    run(db, scanner.scan, root)
+    assert sorted(provenance(db)) == [
+        (1, "b.wav", "New A", "yes", "Bandcamp", None),
+        (2, "a.wav", "New B", "unknown", None, None),
+    ]
+
+
+def test_moved_audio_leaves_its_old_path_to_a_new_track(db, root):
+    song(root / "a.wav", "A", sample=1)
+    run(db, scanner.scan, root)
+    song(root / "b.wav", "Moved", sample=1)
+    song(root / "a.wav", "Other", sample=2)
+    run(db, scanner.scan, root)
+    assert [(t[0], t[1]) for t in sorted(provenance(db))] == [(1, "b.wav"), (2, "a.wav")]
+
+
+def test_unclear_audio_matches_are_not_assigned(db, root):
+    song(root / "a.wav", "A")
+    song(root / "b.wav", "B")
+    run(db, scanner.scan, root)
+    # A copy with other tags stays a track of its own.
+    song(root / "c.wav", "C")
+    assert run(db, scanner.scan, root)["new_tracks"] == 1
+    for name in "abc":
+        (root / f"{name}.wav").unlink()
+    song(root / "d.wav", "D")
+    result = run(db, scanner.scan, root)
+    assert result["retagged"] == 0 and result["new_tracks"] == 1
+
+
+def test_scan_completes_missing_audio_hashes(db, root):
+    song(root / "a.wav")
+    run(db, scanner.scan, root)
+    complete = sql(db, "SELECT audio_hash FROM files")
+    assert complete[0][0]
+    sql(db, "UPDATE files SET audio_hash=NULL")
+    assert run(db, scanner.scan, root)["hashed"] == 0
+    assert sql(db, "SELECT audio_hash FROM files") == complete
 
 
 def test_identical_names_or_ids_are_only_candidates(db, root):
@@ -475,7 +560,7 @@ def test_purchase_completes_existing_entry(db, root):
     assert track["present"] and track["notes"] == "wanted" and track["playlists"]
     # A replacement under a new name, e.g. a lossless purchase for a rip, keeps the entry.
     (root / "Fünf - Überall.wav").unlink()
-    song(root / "Überall.wav", extra="purchase")
+    song(root / "Überall.wav", extra="purchase", sample=1)
     assert run(db, scanner.scan, root)["attached"] == 1
     (replaced,) = run(db, catalog.library)
     assert replaced["id"] == track["id"] and replaced["path"] == "Überall.wav"
