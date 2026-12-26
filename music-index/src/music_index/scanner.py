@@ -3,7 +3,9 @@
 import hashlib
 import json
 import os
+import time
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
 import mutagen
@@ -15,6 +17,10 @@ from .audio_hash import audio_hash
 from .database import many
 from .metadata import CHECKED, EXTENSIONS, FIELDS, read_metadata
 from .models import File, FilePath, SeparateTrack, Tag, Track
+
+
+class Unsettled(ValueError):
+    """Files are being written. A later attempt can succeed."""
 
 
 def fail(error):
@@ -125,9 +131,47 @@ def existing_entry(db, track_id):
     return candidates[0] if len(candidates) == 1 else None
 
 
+@dataclass(frozen=True)
+class Indexed:
+    """What the catalog knows about files before looking at the disk."""
+
+    present: dict  # path: indexed row
+    audio: dict  # digest: audio hash of every known file
+
+
+@dataclass(frozen=True)
+class Inventory:
+    """What is on disk, compared with the paths indexed at that time."""
+
+    old: dict  # path: indexed row
+    files: dict  # path: (digest, signature)
+    audio: dict  # digest: audio hash, only where it was determined anew
+    hashed: int
+
+    def lost(self):
+        """Indexed paths whose audio is nowhere to be found, so not moved, retagged or replaced."""
+        current = {digest for digest, _ in self.files.values()}
+        heard = {r.audio_hash for r in self.old.values() if r.sha256 in current}
+        heard.update(self.audio.values())
+        heard.discard(None)
+        return [
+            path
+            for path, r in self.old.items()
+            if path not in self.files and r.sha256 not in current and r.audio_hash not in heard
+        ]
+
+
 def scan(db: Connection, root: Path, *, full=False, allow_empty=False):
-    if not root.is_dir():
-        raise ValueError(f"Missing music folder: {root}")
+    inventory = take_inventory(read_indexed(db), root, full=full, allow_empty=allow_empty)
+    return record(db, root, inventory, full=full)
+
+
+def read_indexed(db):
+    known = db.execute(select(File.sha256, File.audio_hash)).all()
+    return Indexed(present_paths(db), dict(known))
+
+
+def present_paths(db):
     indexed = (
         select(
             FilePath.path,
@@ -136,12 +180,24 @@ def scan(db: Connection, root: Path, *, full=False, allow_empty=False):
             FilePath.ctime_ns,
             File.size_bytes,
             File.track_id,
+            File.audio_hash,
         )
         .join(File)
         .where(FilePath.present == 1)
     )
-    old = {r.path: r for r in db.execute(indexed)}
-    old_counts = Counter(r.sha256 for r in old.values())
+    return {r.path: r for r in db.execute(indexed)}
+
+
+def take_inventory(
+    indexed: Indexed, root: Path, *, full=False, allow_empty=False, settle_seconds=0
+):
+    """Read and hash the files. This can take minutes and needs no database connection.
+
+    Raise `Unsettled` if a new or changed file was touched within the last `settle_seconds`.
+    """
+    if not root.is_dir():
+        raise ValueError(f"Missing music folder: {root}")
+    old = indexed.present
     files = {}
     hashed = 0
     for path in media_paths(root):
@@ -155,6 +211,8 @@ def scan(db: Connection, root: Path, *, full=False, allow_empty=False):
         ):
             digest = previous.sha256
         else:
+            if time.time_ns() - stamp[2] < settle_seconds * 1_000_000_000:
+                raise Unsettled(f"File may still be written: {relative}")
             with path.open("rb") as stream:
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
             hashed += 1
@@ -163,6 +221,19 @@ def scan(db: Connection, root: Path, *, full=False, allow_empty=False):
     if not files and not allow_empty:
         raise ValueError("No media found. Check the mount or explicitly use --allow-empty.")
 
+    audio = {}
+    for relative, (digest, _) in files.items():
+        if digest not in audio and (full or indexed.audio.get(digest) is None):
+            audio[digest] = audio_hash(root / relative)
+    return Inventory(old, files, audio, hashed)
+
+
+def record(db, root: Path, inventory: Inventory, *, full=False):
+    """Write an inventory to the catalog, unless other changes have outdated it."""
+    old, files = inventory.old, inventory.files
+    if present_paths(db) != old:
+        raise ValueError("The index changed while reading files. Please retry.")
+    old_counts = Counter(r.sha256 for r in old.values())
     # Resolve all hashes first so a rename, swap or copy wins over path matching.
     current = {digest for digest, _ in files.values()}
     versions = {
@@ -179,11 +250,7 @@ def scan(db: Connection, root: Path, *, full=False, allow_empty=False):
         )
     }
     known = {digest: r.track_id for digest, r in versions.items()}
-    audio = {digest: r.audio_hash for digest, r in versions.items()}
-    unidentified = {}
-    for relative, (digest, _) in files.items():
-        if digest not in unidentified and (full or audio.get(digest) is None):
-            audio[digest] = unidentified[digest] = audio_hash(root / relative)
+    audio = {digest: r.audio_hash for digest, r in versions.items()} | inventory.audio
     many(
         db,
         update(File)
@@ -191,7 +258,7 @@ def scan(db: Connection, root: Path, *, full=False, allow_empty=False):
         .values(audio_hash=bindparam("audio")),
         (
             {"digest": digest, "audio": value}
-            for digest, value in unidentified.items()
+            for digest, value in inventory.audio.items()
             if digest in versions and value != versions[digest].audio_hash
         ),
     )
@@ -253,7 +320,7 @@ def scan(db: Connection, root: Path, *, full=False, allow_empty=False):
     )
     return {
         "paths": len(files),
-        "hashed": hashed,
+        "hashed": inventory.hashed,
         "new_files": new,
         "retagged": len(sources),
         "attached": attached,

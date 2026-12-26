@@ -3,8 +3,9 @@
 import json
 import os
 import sqlite3
+import tempfile
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -215,6 +216,45 @@ def import_playlist(snapshot: Path):
 
 
 @app.command()
+def sync(
+    apply: bool = typer.Option(False, "--apply", help="Commit the changes."),
+    accept_removals: bool = typer.Option(
+        False, "--accept-removals", help="Confirm that many files or playlists were deleted."
+    ),
+):
+    """Follow the music folder and your Navidrome playlists. Preview by default."""
+    from .sync.navidrome import read_playlists
+    from .sync.service import sync as run_sync
+
+    def read_server():
+        return read_playlists(
+            Path(required_setting("NAVIDROME_DATABASE")),
+            os.getenv("NAVIDROME_USER") or "admin",
+            required_setting("NAVIDROME_URL").rstrip("/"),
+        )
+
+    try:
+        with _target(apply) as path:
+            result = run_sync(
+                path,
+                music_path(),
+                read_server,
+                datetime.now(UTC),
+                accept_removals=accept_removals,
+            )
+    except (ValueError, sqlite3.Error, SQLAlchemyError, OSError) as exc:
+        typer.echo(f"Nothing synced: {reason(exc)}", err=True)
+        raise typer.Exit(1) from exc
+    emit({"applied": apply, **result})
+
+
+def required_setting(name):
+    if not (value := os.getenv(name, "").strip()):
+        raise ValueError(f"{name} is not set")
+    return value
+
+
+@app.command()
 def merge(keep: int, drop: Annotated[list[int], typer.Argument()]):
     """Merge tracks into KEEP: files, platform entries and notes move, DROP is removed."""
     with database(write=True) as db:
@@ -263,22 +303,26 @@ def offers(snapshot: Path, apply: bool = typer.Option(False, "--apply")):
 
 def _preview_or_apply(run, apply):
     try:
-        if apply:
-            with database(write=True) as db:
-                result = run(db)
-        else:
-            import tempfile
-
-            with tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp) / "preview.db"
-                copy(database_path(), path)
-                upgrade(path)
-                with open_engine(path, "rw").begin() as db:
-                    result = run(db)
+        with _target(apply) as path, open_engine(path, "rw").begin() as db:
+            result = run(db)
     except (ValueError, KeyError, TypeError, sqlite3.Error, SQLAlchemyError, OSError) as exc:
         typer.echo(f"Invalid research import: {reason(exc)}", err=True)
         raise typer.Exit(1) from exc
     emit({"applied": apply, **result})
+
+
+@contextmanager
+def _target(apply):
+    """The upgraded catalog itself, or a temporary copy of it for a preview."""
+    if apply:
+        upgrade(database_path())
+        yield database_path()
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "preview.db"
+        copy(database_path(), path)
+        upgrade(path)
+        yield path
 
 
 @app.command("import")

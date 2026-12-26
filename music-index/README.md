@@ -33,6 +33,11 @@ src/music_index/      Python package
   catalog.py          queries, merge/separate, provenance
   enrichment.py       classification, identifiers, reviewed research imports
   offers.py           reviewed purchase and download snapshots
+  sync/               follows the music folder and Navidrome playlists
+    playlists.py      rules, pure functions without database access
+    navidrome.py      reads Navidrome's database
+    index.py          loads and saves playlists in the catalog
+    service.py        runs one sync
   exchange.py         public ECB exchange rates for price display
   procurement.py      prioritized shopping list of tracks and albums
   web.py              Starlette app: JSON API, media playback, thumbnails, built UI
@@ -76,6 +81,9 @@ the web app answers edits with HTTP 503 until the catalog is current. Databases 
 |---|---|---|
 | `DATABASE_PATH` | `~/Navidrome/index/music.db` | SQLite database. Album covers are read from `covers/` next to it. |
 | `MUSIC_PATH` | `~/Navidrome/music` | music directory, mounted read-only |
+| `NAVIDROME_DATABASE` | – | Navidrome's `navidrome.db`, only read. Its directory must hold the `-wal` and `-shm` files as well. |
+| `NAVIDROME_URL` | – | web address of Navidrome for links |
+| `NAVIDROME_USER` | `admin` | owner of the playlists to follow |
 | `MUSIC_UI_BIND` | `127.0.0.1` | bind address of `music ui` |
 | `MUSIC_UI_HOST` | – | exact tailnet DNS name (`*.ts.net`); required when binding to anything but localhost |
 
@@ -89,6 +97,7 @@ uv sync
 export DATABASE_PATH=/path/to/music.db MUSIC_PATH=/path/to/music
 
 uv run music scan                          # inventory MUSIC_PATH, commits only a complete scan
+uv run music sync                          # follow MUSIC_PATH and Navidrome playlists, preview by default
 uv run music stats                         # availability, quality and missing tags as JSON
 uv run music search "artist or title"
 uv run music show 42                       # one track with tags and paths
@@ -106,6 +115,23 @@ Commands that change data preview first where possible; see `music <command> --h
 Playlist snapshot entries may carry `added_at`, the ISO 8601 time with time zone at which the platform
 says the track was added to the playlist. It is stored in UTC. Importing a snapshot without it keeps
 known dates, except for tracks that appear more than once in the playlist.
+
+### Sync
+
+`music sync --apply` scans the music folder and mirrors the user's Navidrome playlists, all in one
+transaction. Playlists are read-only copies: changes go from Navidrome to the index, never back.
+Smart playlists and generated NaviBeat mixes are left out.
+
+- Songs are matched by file path. A playlist with a file the index does not know stays as it is and is
+  reported as `unknown_file`.
+- Songs keep their `added_at` when they are moved. New ones get the time of the sync, and songs of a
+  playlist first seen more than a day after its creation get none.
+- Songs that disappeared because Navidrome lost the file are reported as `lost_on_server`.
+- Playlists deleted in Navidrome are removed. Imported playlists of other platforms are never touched.
+- If more than 10 % of the files (and over 20) or 25 % of the playlists (and over 3) are gone, nothing
+  is written until `--accept-removals` confirms it.
+- Files changed within the last minute postpone the sync. If Navidrome cannot be read, only the
+  playlists are skipped.
 
 ## Web UI and API
 
