@@ -1,6 +1,6 @@
 import axios, { type AxiosInstance } from "axios";
 import type { ExchangeRates } from "../domain/budget";
-import type { LibraryResponse, Origin, ProcurementItem, ProcurementTarget, TrackDetail } from "./types";
+import type { LibraryResponse, Origin, ProcurementItem, ProcurementTarget, SyncStatus, TrackDetail } from "./types";
 
 type OriginalChange = { sha256: string; previous: Origin; original: Origin };
 type OriginalResult = { original: Origin; modified: number };
@@ -13,6 +13,8 @@ export interface ApiClient {
   addToList(target: ProcurementTarget): Promise<ProcurementItem[]>;
   removeFromList(id: number): Promise<ProcurementItem[]>;
   reorderList(ids: number[]): Promise<ProcurementItem[]>;
+  syncStatus(): Promise<SyncStatus>;
+  dismissSyncIssue(id: number): Promise<void>;
 }
 
 type ListResponse = { items: ProcurementItem[] };
@@ -42,6 +44,13 @@ export function createApiClient(http: AxiosInstance = axios.create({ baseURL: "/
     async reorderList(ids) {
       const { data } = await http.put<ListResponse>("/procurement", { ids });
       return data.items;
+    },
+    async syncStatus() {
+      const { data } = await http.get<SyncStatus>("/sync");
+      return data;
+    },
+    async dismissSyncIssue(id) {
+      await http.delete(`/sync/issues/${id}`);
     },
   };
 }

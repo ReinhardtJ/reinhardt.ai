@@ -7,6 +7,7 @@ import { DrawerState } from "./drawer.svelte";
 import { LibraryState } from "./library.svelte";
 import { PlayerState } from "./player.svelte";
 import { ProcurementState } from "./procurement.svelte";
+import { SyncState } from "./sync.svelte";
 
 /** The browser features the app uses, replaceable in tests. */
 export interface Browser {
@@ -30,6 +31,7 @@ const browser = (): Browser => ({
 export class MusicIndexApp {
   readonly library: LibraryState;
   readonly procurement: ProcurementState;
+  readonly sync: SyncState;
   readonly drawer = new DrawerState();
   readonly player = new PlayerState();
   /** Set once the library is loaded and the hash was applied. */
@@ -43,6 +45,7 @@ export class MusicIndexApp {
   ) {
     this.library = new LibraryState(api);
     this.procurement = new ProcurementState(api);
+    this.sync = new SyncState(api);
   }
 
   get catalog() {
@@ -50,6 +53,7 @@ export class MusicIndexApp {
   }
 
   async refresh() {
+    void this.sync.refresh();
     if (!(await this.library.refresh())) return;
     this.procurement.reset(this.library.catalog!.procurement);
     this.route();

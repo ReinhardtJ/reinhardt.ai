@@ -27,3 +27,35 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+
+  # Follows the music folder and Navidrome's playlists, and upgrades the database after a deployment.
+  sync:
+    build:
+      context: .
+    command: ["sync", "--every", "15"]
+    user: "1000:1000"
+    restart: unless-stopped
+    read_only: true
+    network_mode: none
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - NAVIDROME_DATABASE=/navidrome/navidrome.db
+      - NAVIDROME_URL=https://navidrome.reinhardt.ai
+    volumes:
+      - /srv/data/navidrome/music:/music:ro
+      - /srv/data/music-index:/data
+      # The whole directory, because the newest changes are in the -wal file next to the database.
+      - /srv/data/navidrome/data:/navidrome:ro
+    labels:
+      - traefik.enable=false
+    healthcheck:
+      # Unhealthy after an hour without a complete sync.
+      test: ["CMD", "music", "sync-health"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      # The first sync after a deployment may have to read all files.
+      start_period: 10m

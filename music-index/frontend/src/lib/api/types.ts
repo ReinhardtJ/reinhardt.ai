@@ -176,6 +176,27 @@ export interface ProcurementItem {
 
 export type ProcurementTarget = { track_id: number } | { album_id: number };
 
+/** `GET /api/sync`. All times are null before the first sync. */
+export interface SyncStatus {
+  attempted_at: string | null;
+  /** The last sync that covered files and playlists. */
+  succeeded_at: string | null;
+  error: string | null;
+  /** The last success is too long ago. */
+  stale: boolean;
+  issues: SyncIssue[];
+}
+
+export interface SyncIssue {
+  id: number;
+  kind: "unknown_file" | "lost_on_server";
+  playlist: string;
+  title: string;
+  track_id: number | null;
+  path: string | null;
+  since: string;
+}
+
 /** `GET /api/tracks/{id}`: the library row plus all present paths and raw embedded tags. */
 export interface TrackDetail extends Omit<Track, "playlists" | "placeholders"> {
   paths: string[];

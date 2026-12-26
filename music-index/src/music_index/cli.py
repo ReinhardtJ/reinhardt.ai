@@ -2,8 +2,11 @@
 
 import json
 import os
+import signal
 import sqlite3
+import sys
 import tempfile
+import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -218,11 +221,38 @@ def import_playlist(snapshot: Path):
 @app.command()
 def sync(
     apply: bool = typer.Option(False, "--apply", help="Commit the changes."),
+    every: int | None = typer.Option(
+        None, "--every", min=1, metavar="MINUTES", help="Keep running and commit each time."
+    ),
     accept_removals: bool = typer.Option(
         False, "--accept-removals", help="Confirm that many files or playlists were deleted."
     ),
 ):
     """Follow the music folder and your Navidrome playlists. Preview by default."""
+    from .sync.service import SYNC_ERRORS
+
+    if every and accept_removals:
+        raise typer.BadParameter("--accept-removals confirms a single sync, not all to come.")
+    if every:
+        # As the first process in a container, Python would ignore the signal.
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    while True:
+        try:
+            result = {
+                "applied": apply or bool(every),
+                **_sync_once(apply or every, accept_removals),
+            }
+            typer.echo(json.dumps(result, ensure_ascii=False, indent=None if every else 2))
+        except SYNC_ERRORS as exc:
+            typer.echo(f"Nothing synced: {reason(exc)}", err=True)
+            if not every:
+                raise typer.Exit(1) from exc
+        if not every:
+            return
+        time.sleep(every * 60)
+
+
+def _sync_once(apply, accept_removals):
     from .sync.navidrome import read_playlists
     from .sync.service import sync as run_sync
 
@@ -233,19 +263,26 @@ def sync(
             required_setting("NAVIDROME_URL").rstrip("/"),
         )
 
+    with _target(apply) as path:
+        return run_sync(
+            path, music_path(), read_server, datetime.now(UTC), accept_removals=accept_removals
+        )
+
+
+@app.command("sync-health")
+def sync_health():
+    """Fail if no complete sync succeeded within the last hour."""
+    from .sync.state import status
+
     try:
-        with _target(apply) as path:
-            result = run_sync(
-                path,
-                music_path(),
-                read_server,
-                datetime.now(UTC),
-                accept_removals=accept_removals,
-            )
-    except (ValueError, sqlite3.Error, SQLAlchemyError, OSError) as exc:
-        typer.echo(f"Nothing synced: {reason(exc)}", err=True)
+        with open_engine(database_path()).begin() as db:
+            result = status(db, datetime.now(UTC))
+    except SQLAlchemyError as exc:
+        typer.echo(f"Error: {reason(exc)}", err=True)
         raise typer.Exit(1) from exc
-    emit({"applied": apply, **result})
+    typer.echo(f"Last success: {result['succeeded_at']}, error: {result['error']}")
+    if result["stale"]:
+        raise typer.Exit(1)
 
 
 def required_setting(name):

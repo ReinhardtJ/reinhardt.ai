@@ -428,6 +428,35 @@ Index(
 )
 
 
+class SyncState(Base):
+    """Outcome of the last sync, in a single row."""
+
+    __tablename__ = "sync_state"
+    __table_args__ = (CheckConstraint("id=1"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    attempted_at: Mapped[str]
+    # The last sync that covered files and playlists.
+    succeeded_at: Mapped[str | None]
+    error: Mapped[str | None]
+
+
+class SyncIssue(Base):
+    """What the sync left for a person to decide. The playlist is the server's, not a row here."""
+
+    __tablename__ = "sync_issues"
+    __table_args__ = (one_of("kind", "unknown_file", "lost_on_server"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str]
+    playlist_id: Mapped[str]
+    playlist: Mapped[str]
+    title: Mapped[str]
+    track_id: Mapped[int | None] = mapped_column(ForeignKey("tracks.id", ondelete="SET NULL"))
+    path: Mapped[str | None]
+    since: Mapped[str]
+
+
 # Views are created by the migrations. Their own metadata keeps them out of table comparisons.
 views = MetaData()
 

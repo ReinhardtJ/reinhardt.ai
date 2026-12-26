@@ -64,6 +64,7 @@ class IndexedPlaylist:
 @dataclass(frozen=True)
 class Issue:
     kind: str  # "unknown_file" or "lost_on_server"
+    playlist_id: str
     playlist: str
     title: str
     track_id: int | None = None
@@ -90,7 +91,7 @@ def plan(
         tracks = [find_track(song) for song in playlist.songs]
         if None in tracks:
             result.issues += [
-                Issue("unknown_file", playlist.name, song.title, path=song.path)
+                Issue("unknown_file", playlist.id, playlist.name, song.title, path=song.path)
                 for song, track_id in zip(playlist.songs, tracks, strict=True)
                 if track_id is None
             ]
@@ -108,6 +109,19 @@ def plan(
     present = {playlist.id for playlist in server.playlists}
     result.remove = [p for key, p in indexed.items() if key not in present]
     return result
+
+
+def open_issues(
+    earlier: list[Issue], result: Plan, current: dict[str, IndexedPlaylist]
+) -> list[Issue]:
+    """Add earlier losses, until the track is back in its playlist or the playlist is gone."""
+    return [
+        issue
+        for issue in earlier
+        if issue.kind == "lost_on_server"
+        and issue.playlist_id in current
+        and issue.track_id not in {e.track_id for e in current[issue.playlist_id].entries}
+    ] + result.issues
 
 
 def changes(before: IndexedPlaylist | None, after: IndexedPlaylist) -> dict:
@@ -151,7 +165,7 @@ def _lost(before, after, available):
     """Entries that vanished along with the server's song. Removals by hand leave the song."""
     kept = {entry.track_id for entry in after.entries}
     return [
-        Issue("lost_on_server", after.name, entry.title, entry.track_id)
+        Issue("lost_on_server", after.id, after.name, entry.title, entry.track_id)
         for entry in before.entries
         if entry.track_id not in kept and entry.song_id not in available
     ]

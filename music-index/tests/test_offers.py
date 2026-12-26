@@ -59,6 +59,8 @@ def test_preview_is_read_only_even_before_migration(database, tmp_path, monkeypa
     sql(database, "ALTER TABLE playlist_entries DROP COLUMN added_at")
     sql(database, "DROP INDEX files_audio")
     sql(database, "ALTER TABLE files DROP COLUMN audio_hash")
+    sql(database, "DROP TABLE sync_state")
+    sql(database, "DROP TABLE sync_issues")
     sql(database, "DROP TABLE alembic_version")
     sql(database, "PRAGMA user_version=4")
     before = (tmp_path / "test.db").read_bytes()

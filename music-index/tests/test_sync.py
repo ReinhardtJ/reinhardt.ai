@@ -1,17 +1,17 @@
 import json
-import os
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from helpers import open_catalog, run, sql
+from starlette.testclient import TestClient
 from test_index import song
 from typer.testing import CliRunner
 
-from music_index import catalog, scanner
+from music_index import catalog, cli, scanner, web
 from music_index.cli import app
-from music_index.sync import playlists, service
+from music_index.sync import playlists, service, state
 from music_index.sync.navidrome import read_playlists
 from music_index.sync.playlists import (
     IndexedPlaylist,
@@ -86,6 +86,17 @@ def test_songs_lost_by_the_server_are_reported():
     result = decide(server("a", available="ab"), before, LATER)
     assert dates(result.save[0]) == [("a", FIRST)]
     assert [(i.kind, i.title) for i in result.issues] == [("lost_on_server", "C")]
+
+
+def test_losses_stay_open_until_resolved():
+    lost = playlists.Issue("lost_on_server", "p", "List", "C", ord("c"))
+    stale = playlists.Issue("unknown_file", "p", "List", "D", path="d.mp3")
+    result = decide(server("a"))
+    (without,) = result.save
+    (back,) = decide(server("a", "c")).save
+    assert playlists.open_issues([lost, stale], result, {"p": without}) == [lost]
+    assert playlists.open_issues([lost], result, {"p": back}) == []
+    assert playlists.open_issues([lost], result, {}) == []
 
 
 def test_deleted_playlist_is_removed():
@@ -267,19 +278,94 @@ def test_index_stays_writable_while_files_are_read(setup, monkeypatch):
     assert sql(db, "SELECT DISTINCT notes FROM tracks") == [("edited",)]
 
 
-def test_command_previews_by_default(setup, tmp_path, monkeypatch):
-    db, root, navidrome, _ = setup
-    for name, value in {
-        "DATABASE_PATH": tmp_path / "index.db",
-        "MUSIC_PATH": root,
-        "NAVIDROME_DATABASE": navidrome,
-        "NAVIDROME_URL": "https://n/",
-    }.items():
-        monkeypatch.setitem(os.environ, name, str(value))
-    preview = CliRunner().invoke(app, ["sync"])
+def test_outcome_is_recorded(setup, monkeypatch):
+    db, _, navidrome, sync = setup
+
+    def status(now):
+        result = run(db, state.status, now)
+        return result["attempted_at"], result["succeeded_at"], result["error"], result["stale"]
+
+    assert status(NOW) == (None, None, None, True)
+    sync()
+    assert status(NOW) == (FIRST, FIRST, None, False)
+    monkeypatch.setattr(service, "SETTLE_SECONDS", 60)
+    sql(db, "UPDATE paths SET ctime_ns=0")
+    with pytest.raises(scanner.Unsettled):
+        sync(LATER)
+    assert status(LATER) == (SECOND, FIRST, None, False)
+    monkeypatch.setattr(service, "SETTLE_SECONDS", 0)
+    execute(navidrome, "DROP TABLE playlist_tracks")
+    sync(LATER)
+    assert "playlist_tracks" in status(LATER)[2]
+    monkeypatch.setattr(scanner, "media_paths", lambda _: [])
+    with pytest.raises(ValueError, match="No media"):
+        sync(LATER + timedelta(minutes=1))
+    _, succeeded, error, stale = status(LATER + timedelta(minutes=1))
+    assert succeeded == FIRST and "No media" in error and stale
+
+
+def test_lost_song_is_shown_until_dismissed(setup, tmp_path):
+    db, root, navidrome, sync = setup
+    sync()
+    execute(navidrome, "DELETE FROM playlist_tracks WHERE media_file_id='a'")
+    execute(navidrome, "DELETE FROM media_file WHERE id='a'")
+    sync()
+    sync(LATER)
+    client = TestClient(web.create_app(tmp_path / "index.db", root), base_url="http://localhost")
+    (issue,) = client.get("/api/sync").json()["issues"]
+    assert (issue["kind"], issue["track_id"], issue["since"]) == ("lost_on_server", 1, FIRST)
+    # An open issue does not prevent a merge, and follows it.
+    run(db, catalog.merge, 2, 1)
+    assert client.get("/api/sync").json()["issues"][0]["track_id"] == 2
+    url = f"/api/sync/issues/{issue['id']}"
+    assert client.delete(url).status_code == 403
+    origin = {"Origin": "http://localhost"}
+    assert client.delete(url, headers=origin).status_code == 204
+    assert client.delete(url, headers=origin).status_code == 404
+    sync(LATER)
+    assert not client.get("/api/sync").json()["issues"]
+
+
+@pytest.fixture
+def environment(setup, tmp_path, monkeypatch):
+    _, root, navidrome, _ = setup
+    monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "index.db"))
+    monkeypatch.setenv("MUSIC_PATH", str(root))
+    monkeypatch.setenv("NAVIDROME_DATABASE", str(navidrome))
+    monkeypatch.setenv("NAVIDROME_URL", "https://n/")
+    return monkeypatch
+
+
+def invoke(*args):
+    return CliRunner().invoke(app, args)
+
+
+def test_command_previews_by_default(setup, environment):
+    db = setup[0]
+    preview = invoke("sync")
     assert preview.exit_code == 0 and not json.loads(preview.output)["applied"]
-    assert not entries(db)
-    assert CliRunner().invoke(app, ["sync", "--apply"]).exit_code == 0
+    assert not entries(db) and invoke("sync-health").exit_code == 1
+    assert invoke("sync", "--apply").exit_code == 0
+    assert len(entries(db)) == 2 and invoke("sync-health").exit_code == 0
+    environment.delenv("NAVIDROME_URL")
+    assert invoke("sync").exit_code == 1
+
+
+def test_service_continues_after_a_failure(setup, environment):
+    db, root, *_ = setup
+    hidden = root.with_name("hidden")
+    root.rename(hidden)
+    pauses = []
+
+    def sleep(seconds):
+        pauses.append(seconds)
+        if len(pauses) == 2:
+            raise KeyboardInterrupt
+        hidden.rename(root)
+
+    environment.setattr(cli.time, "sleep", sleep)
+    environment.setattr(cli.signal, "signal", lambda *_: None)
+    result = invoke("sync", "--every", "15")
+    assert "Missing music folder" in result.output and pauses == [900, 900]
     assert len(entries(db)) == 2
-    monkeypatch.delenv("NAVIDROME_URL")
-    assert CliRunner().invoke(app, ["sync"]).exit_code == 1
+    assert invoke("sync", "--every", "15", "--accept-removals").exit_code == 2

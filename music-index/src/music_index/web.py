@@ -1,10 +1,11 @@
 """Local catalog browser. Serve thumbnails and indexed media for playback.
 
-Shopping-list and original-status edits are accepted from the app's own origin."""
+Edits of the shopping list, original status and sync issues are accepted from the app's own origin."""
 
 import base64
 import stat
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
@@ -29,6 +30,7 @@ from .database import is_current, open_engine
 from .exchange import ExchangeRates
 from .metadata import MEDIA_TYPES
 from .models import File, FilePath
+from .sync import state as sync_state
 
 # Built by the Svelte project in /frontend (npm run build). Hashed bundles live in ui/assets.
 UI = Path(__file__).with_name("ui")
@@ -215,6 +217,21 @@ def create_app(database: Path, music: Path, tailnet_host: str = "", ui: Path = U
         except ValueError as exc:
             raise HTTPException(409) from exc
 
+    def sync_status(request):
+        with readonly.connect() as db:
+            if not is_current(db):
+                raise HTTPException(503)
+            return JSONResponse(sync_state.status(db, datetime.now(UTC)), headers=HEADERS)
+
+    def dismiss_issue(request):
+        same_origin(request)
+        try:
+            with writer() as db:
+                sync_state.dismiss(db, request.path_params["id"])
+        except LookupError as exc:
+            raise HTTPException(404) from exc
+        return Response(status_code=204, headers=HEADERS)
+
     def detail(request):
         with readonly.connect() as db:
             view = models.library.c
@@ -300,6 +317,8 @@ def create_app(database: Path, music: Path, tailnet_host: str = "", ui: Path = U
             Route("/api/tracks/{id:int}/original", change_original, methods=["PUT"]),
             Route("/api/procurement", change_list, methods=["POST", "PUT"]),
             Route("/api/procurement/{id:int}", change_list, methods=["DELETE"]),
+            Route("/api/sync", sync_status),
+            Route("/api/sync/issues/{id:int}", dismiss_issue, methods=["DELETE"]),
             Route("/api/album-covers/{group:uuid}", album_cover),
             Route("/api/covers/{digest}", cover),
             Route("/api/audio/{digest}", audio),

@@ -19,6 +19,7 @@ from .models import (
     PlaylistEntry,
     Procurement,
     SeparateTrack,
+    SyncIssue,
     Tag,
     Track,
 )
@@ -267,7 +268,7 @@ def merge(db, keep, drop):
     if (min(keep, drop), max(keep, drop)) in separated(db):
         raise ValueError(f"Tracks {keep} and {drop} are marked as separate")
     move_research(db, keep, drop)
-    for table in (File, ExternalTrack):
+    for table in (File, ExternalTrack, SyncIssue):
         db.execute(update(table).where(table.track_id == drop).values(track_id=keep))
     # A shopping-list entry follows the merged track; if both were listed, the better place stays.
     places = db.scalars(

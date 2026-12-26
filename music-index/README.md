@@ -37,6 +37,7 @@ src/music_index/      Python package
     playlists.py      rules, pure functions without database access
     navidrome.py      reads Navidrome's database
     index.py          loads and saves playlists in the catalog
+    state.py          keeps the last outcome and open issues in the catalog
     service.py        runs one sync
   exchange.py         public ECB exchange rates for price display
   procurement.py      prioritized shopping list of tracks and albums
@@ -62,6 +63,7 @@ tests/                pytest suite
 | `albums`, `releases`, `release_tracks` | album groups, their editions and the tracks on them |
 | `resource_links` | streaming, purchase and free-download links per track or edition, with status, country and check date |
 | `offer_*` | details of reviewed purchase offers (formats, prices, covered tracks) |
+| `sync_state`, `sync_issues` | outcome of the last sync, and what it left for a person to decide |
 | `procurement` | shopping list: one track or album per entry, in priority order; follows track merges |
 
 ### Database access
@@ -133,6 +135,11 @@ Smart playlists and generated NaviBeat mixes are left out.
 - Files changed within the last minute postpone the sync. If Navidrome cannot be read, only the
   playlists are skipped.
 
+`music sync --every 15` keeps running and syncs every 15 minutes. After a failure it tries again next
+time. `music sync-health` fails if the last complete sync is more than an hour old. The overview
+shows failures and open issues. Losses stay open until the track is back in its playlist or
+the issue is dismissed.
+
 ## Web UI and API
 
 The UI is a Svelte 5 app with TypeScript, Tailwind CSS, axios and Lucide icons. It is organized in layers:
@@ -167,6 +174,8 @@ the app can retrieve these files, including their embedded tags. Keep access pri
 | `GET /api/covers/{digest}` | embedded cover thumbnail of a file |
 | `GET /api/album-covers/{group}` | cached album cover by MusicBrainz release group |
 | `GET /api/exchange-rates` | ECB reference rates for price display |
+| `GET /api/sync` | last sync, its error and open issues |
+| `DELETE /api/sync/issues/{id}` | dismiss a `lost_on_server` issue |
 | `POST /api/procurement` | add `{"track_id": n}` or `{"album_id": n}` to the end of the shopping list |
 | `PUT /api/procurement` | set the complete order: `{"ids": [...]}` with every entry exactly once |
 | `DELETE /api/procurement/{id}` | remove an entry |
@@ -202,14 +211,15 @@ Frontend tests are added as regression tests for bugs that were found.
 
 The `Dockerfile` builds the frontend in a Node stage and the Python package with uv, then runs
 `music ui` as an unprivileged user. `docker-compose.yaml` is deployed as a Coolify *Docker Compose*
-resource with base directory `/music-index`:
+resource with base directory `/music-index`. A second container, `sync`, runs `music sync --every 15`
+from the same image, without network access and with Navidrome's data directory mounted read-only.
 
 - read-only container, all capabilities dropped, `no-new-privileges`
 - music directory mounted read-only; database directory writable for shopping-list and status edits
 - bound to `127.0.0.1:8765` and published into the tailnet with `tailscale serve --https=8765`; no public route
 - set `MUSIC_UI_HOST` to the host's tailnet DNS name in Coolify
 
-Database changes (scans, imports, research) run on the host with the CLI against the database
-under `/srv/data/music-index`. The container writes to `procurement` and updates the original status
-in `files`. Back up the database before migrations or bulk imports. When a release contains a new
-revision, upgrade the database with the CLI (`music stats` is enough) before deploying it.
+The sync container upgrades the database when it starts and writes files and Navidrome playlists.
+The web container writes to `procurement`, updates the original status in `files` and dismisses sync
+issues. Imports and research run on the host with the CLI against the database under
+`/srv/data/music-index`. Back up the database before deploying a new revision and before bulk imports.
