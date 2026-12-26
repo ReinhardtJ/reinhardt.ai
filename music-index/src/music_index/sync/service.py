@@ -1,4 +1,4 @@
-"""Run one sync: files first, then the playlists that refer to them."""
+"""Run one sync: files first, then the playlists and plays that refer to them."""
 
 import sqlite3
 from collections.abc import Callable
@@ -11,8 +11,16 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .. import scanner
 from ..database import open_engine, reason
-from . import index, state
-from .rules import ServerState, SourceUnavailable, changes, open_issues, plan
+from . import index, listening, state
+from .rules import (
+    ServerState,
+    SourceUnavailable,
+    changes,
+    current_feedback,
+    new_plays,
+    open_issues,
+    plan,
+)
 
 # Failures of the environment, which a later attempt may not see again.
 SYNC_ERRORS = (ValueError, sqlite3.Error, SQLAlchemyError, OSError)
@@ -33,7 +41,7 @@ def sync(
     *,
     accept_removals=False,
 ) -> dict:
-    """Commit files and playlists together, or nothing. An unreadable server only skips playlists.
+    """Commit everything together, or nothing. If the server is unreadable, only files are synced.
 
     The outcome is kept in the catalog, also that of a failure.
     """
@@ -63,12 +71,17 @@ def _sync(database, music, read_server, now, accept_removals):
         state.record_attempt(db, now, unavailable, succeeded=server is not None)
         if server is None:
             return {"files": files, "playlists": {"skipped": unavailable}, "issues": []}
-        return {"files": files, **_sync_playlists(db, server, now, accept_removals)}
+        find_track = index.track_finder(db)
+        return {
+            "files": files,
+            **_sync_playlists(db, server, find_track, now, accept_removals),
+            "listening": _sync_listening(db, server, find_track),
+        }
 
 
-def _sync_playlists(db, server, now, accept_removals):
+def _sync_playlists(db, server, find_track, now, accept_removals):
     indexed = index.load_playlists(db)
-    result = plan(server, indexed, index.track_finder(db), now)
+    result = plan(server, indexed, find_track, now)
     if not accept_removals:
         _check_removals("playlists", len(result.remove), len(indexed), share=0.25, few=3)
     index.save(db, result)
@@ -81,6 +94,20 @@ def _sync_playlists(db, server, now, accept_removals):
             "unchanged": result.unchanged,
         },
         "issues": [asdict(issue) for issue in issues],
+    }
+
+
+def _sync_listening(db, server, find_track):
+    plays = new_plays(server, listening.load_plays(db), find_track)
+    listening.add_plays(db, plays)
+    before = listening.load_feedback(db)
+    feedback = current_feedback(server, before, find_track)
+    if feedback != before:
+        listening.replace_feedback(db, feedback)
+    return {
+        "new_plays": len(plays),
+        "favorites": sum(f.favorite for f in feedback.values()),
+        "ratings": sum(f.rating is not None for f in feedback.values()),
     }
 
 

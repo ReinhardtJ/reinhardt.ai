@@ -1,11 +1,12 @@
-"""Read playlists from Navidrome's SQLite database. It has no stable schema, so expect surprises."""
+"""Read playlists and listening data from Navidrome's SQLite database. It has no stable schema, so expect surprises."""
 
 import sqlite3
+from collections import defaultdict
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .rules import ServerPlaylist, ServerState, Song, SourceUnavailable
+from .rules import Feedback, ServerPlaylist, ServerState, Song, SourceUnavailable
 
 # NaviBeat regenerates its mixes daily and signs them in the comment.
 GENERATED_MARK = "\nnb1:"
@@ -17,40 +18,52 @@ WHERE u.user_name = :user AND coalesce(p.rules, '') = '' AND instr(coalesce(p.co
 ORDER BY p.name, p.id
 """
 
-SONGS = """
-SELECT t.playlist_id, m.id, m.path, m.title, m.artist, m.album_id, m.duration
-FROM playlist_tracks t LEFT JOIN media_file m ON m.id = t.media_file_id
-ORDER BY t.playlist_id, t.id
+SONGS = "SELECT id, path, title, artist, album_id, duration, missing FROM media_file"
+
+ENTRIES = "SELECT playlist_id, media_file_id FROM playlist_tracks ORDER BY playlist_id, id"
+
+PLAYS = "SELECT media_file_id, submission_time FROM scrobbles WHERE user_id = ?"
+
+FEEDBACK = """
+SELECT item_id, starred, starred_at, rating FROM annotation
+WHERE user_id = ? AND item_type = 'media_file' AND (starred OR rating > 0)
+ORDER BY item_id
 """
 
 
-def read_playlists(database: Path, user: str, web_url: str) -> ServerState:
-    """Read the user's own playlists in one consistent state, without smart or generated ones."""
+def read_server(database: Path, user: str, web_url: str) -> ServerState:
+    """Read one consistent state of the user's data, without smart or generated playlists."""
     try:
         with closing(_connect(database)) as db:
             db.execute("BEGIN")
-            if not db.execute("SELECT 1 FROM user WHERE user_name = ?", (user,)).fetchone():
+            owner = db.execute("SELECT id FROM user WHERE user_name = ?", (user,)).fetchone()
+            if not owner:
                 raise SourceUnavailable(f"Unknown Navidrome user: {user}")
-            songs = {}
-            for row in db.execute(SONGS):
-                if row["id"] is not None:
-                    songs.setdefault(row["playlist_id"], []).append(_song(row, web_url))
+            rows = db.execute(SONGS).fetchall()
+            songs = {row["id"]: _song(row, web_url) for row in rows}
+            entries = defaultdict(list)
+            for playlist_id, song_id in db.execute(ENTRIES):
+                if song_id in songs:
+                    entries[playlist_id].append(songs[song_id])
             playlists = tuple(
                 ServerPlaylist(
                     id=row["id"],
                     name=row["name"],
                     url=f"{web_url}/app/#/playlist/{row['id']}/show",
                     created_at=_moment(row["created_at"]),
-                    songs=tuple(songs.get(row["id"], ())),
+                    songs=tuple(entries[row["id"]]),
                 )
                 for row in db.execute(PLAYLISTS, {"user": user, "mark": GENERATED_MARK})
             )
-            available = frozenset(
-                row["id"] for row in db.execute("SELECT id FROM media_file WHERE NOT missing")
+            plays = tuple(
+                (song_id, _text(datetime.fromtimestamp(seconds, UTC)))
+                for song_id, seconds in db.execute(PLAYS, (owner["id"],))
             )
+            feedback = tuple(_feedback(row) for row in db.execute(FEEDBACK, (owner["id"],)))
     except (sqlite3.Error, ValueError, TypeError) as exc:
         raise SourceUnavailable(f"Cannot read Navidrome: {exc}") from exc
-    return ServerState(playlists, available)
+    available = frozenset(row["id"] for row in rows if not row["missing"])
+    return ServerState(playlists, available, songs, plays, feedback)
 
 
 def _connect(database):
@@ -70,6 +83,20 @@ def _song(row, web_url):
         duration_seconds=round(row["duration"]) if row["duration"] else None,
         url=f"{web_url}/app/#/album/{row['album_id']}/show",
     )
+
+
+def _feedback(row):
+    favorite = bool(row["starred"])
+    return Feedback(
+        song_id=row["item_id"],
+        favorite=favorite,
+        favorited_at=_text(_moment(row["starred_at"])) if favorite and row["starred_at"] else None,
+        rating=row["rating"] or None,
+    )
+
+
+def _text(moment):
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _moment(value):

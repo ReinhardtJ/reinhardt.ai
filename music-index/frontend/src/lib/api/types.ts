@@ -59,6 +59,12 @@ export interface Track {
   missing_tags: string[];
   error: string | null;
   playlists: PlaylistMembership[];
+  play_count: number;
+  last_played_at: string | null;
+  favorite: boolean;
+  favorited_at: string | null;
+  /** 1 to 5, null if not rated. */
+  rating: number | null;
   placeholders: TagKey[];
   display_title: string;
   format: string | null;

@@ -55,7 +55,7 @@
         ><span class="truncate">{position + track.display_title}</span>
         {#if listed}<ListOrdered class="size-3.5 shrink-0 text-lime-300" aria-label="Platz {listed} in der Beschaffung" />{/if}</b
       >
-      <small class="mt-0.5 block truncate text-xs text-zinc-400">{subtitle}</small>
+      <small class="mt-0.5 block truncate text-xs text-zinc-400">{subtitle}{track.play_count ? ` · ${track.play_count}× gehört` : ""}</small>
     </button>
   </div>
   <span class={col.album}>{display(track.album)}</span>

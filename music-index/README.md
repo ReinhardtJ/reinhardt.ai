@@ -37,6 +37,7 @@ src/music_index/      Python package
     rules.py          decisions, pure functions without database access
     navidrome.py      reads Navidrome's database
     index.py          loads and saves playlists in the catalog
+    listening.py      loads and saves plays, favorites and ratings in the catalog
     state.py          keeps the last outcome and open issues in the catalog
     service.py        runs one sync
   exchange.py         public ECB exchange rates for price display
@@ -63,6 +64,8 @@ tests/                pytest suite
 | `albums`, `releases`, `release_tracks` | album groups, their editions and the tracks on them |
 | `resource_links` | streaming, purchase and free-download links per track or edition, with status, country and check date |
 | `offer_*` | details of reviewed purchase offers (formats, prices, covered tracks) |
+| `plays` | every single play with its time |
+| `track_feedback` | favorites and ratings |
 | `sync_state`, `sync_issues` | outcome of the last sync, and what it left for a person to decide |
 | `procurement` | shopping list: one track or album per entry, in priority order; follows track merges |
 
@@ -121,14 +124,17 @@ known dates, except for tracks that appear more than once in the playlist.
 ### Sync
 
 `music sync --apply` scans the music folder and mirrors the user's Navidrome playlists, all in one
-transaction. Playlists are read-only copies: changes go from Navidrome to the index, never back.
-Smart playlists and generated NaviBeat mixes are left out.
+transaction. It also adds the user's plays, favorites and ratings. All of this is a read-only copy:
+changes go from Navidrome to the index, never back. Smart playlists and generated NaviBeat mixes are
+left out.
 
 - Songs are matched by file path. A playlist with a file the index does not know stays as it is and is
   reported as `unknown_file`.
 - Songs keep their `added_at` when they are moved. New ones get the time of the sync, and songs of a
   playlist first seen more than a day after its creation get none.
 - Songs that disappeared because Navidrome lost the file are reported as `lost_on_server`.
+- Plays accumulate, one row per track and time, and stay when Navidrome forgets them. Favorites and
+  ratings follow Navidrome, but stay when it loses the song itself.
 - Playlists deleted in Navidrome are removed. Imported playlists of other platforms are never touched.
 - If more than 10 % of the files (and over 20) or 25 % of the playlists (and over 3) are gone, nothing
   is written until `--accept-removals` confirms it.

@@ -35,9 +35,22 @@ class ServerPlaylist:
 
 
 @dataclass(frozen=True)
+class Feedback:
+    """A favorite, a rating or both."""
+
+    song_id: str
+    favorite: bool
+    favorited_at: str | None
+    rating: int | None
+
+
+@dataclass(frozen=True)
 class ServerState:
     playlists: tuple[ServerPlaylist, ...]
     available: frozenset[str]  # IDs of all songs whose file the server can find
+    songs: dict[str, Song] = field(default_factory=dict)  # all songs by ID
+    plays: tuple[tuple[str, str], ...] = ()  # song ID and time
+    feedback: tuple[Feedback, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -124,6 +137,40 @@ def open_issues(
     ] + result.issues
 
 
+def new_plays(
+    server: ServerState,
+    known: set[tuple[int, str]],
+    find_track: Callable[[Song], int | None],
+) -> set[tuple[int, str]]:
+    """Plays only accumulate. Those of a file the index does not know yet follow later."""
+    tracks = _tracks_of({song_id for song_id, _ in server.plays}, server, find_track)
+    return {(tracks[s], played_at) for s, played_at in server.plays if s in tracks} - known
+
+
+def current_feedback(
+    server: ServerState,
+    known: dict[int, Feedback],
+    find_track: Callable[[Song], int | None],
+) -> dict[int, Feedback]:
+    """Mirror the server, but keep what it lost together with a song."""
+    tracks = _tracks_of({f.song_id for f in server.feedback}, server, find_track)
+    result = {t: f for t, f in known.items() if f.song_id not in server.available}
+    mirrored = {}
+    for item in server.feedback:
+        if (track_id := tracks.get(item.song_id)) is None:
+            continue
+        # With several songs of one track, the best rating and any favorite count.
+        other = mirrored.get(track_id, item)
+        favorite = item if item.favorite else other
+        mirrored[track_id] = Feedback(
+            other.song_id,
+            favorite.favorite,
+            favorite.favorited_at,
+            max(item.rating or 0, other.rating or 0) or None,
+        )
+    return result | mirrored
+
+
 def changes(before: IndexedPlaylist | None, after: IndexedPlaylist) -> dict:
     """Describe a saved playlist for people."""
     if before is None:
@@ -138,6 +185,11 @@ def changes(before: IndexedPlaylist | None, after: IndexedPlaylist) -> dict:
         "removed": _titles(before, old - new),
         "reordered": kept_before != kept_after,
     }
+
+
+def _tracks_of(song_ids, server, find_track):
+    found = {s: find_track(server.songs[s]) for s in song_ids if s in server.songs}
+    return {song_id: track_id for song_id, track_id in found.items() if track_id is not None}
 
 
 def _entries(playlist, tracks, before, now):

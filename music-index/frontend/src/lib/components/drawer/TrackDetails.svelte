@@ -3,7 +3,7 @@
   import { trackCover } from "../../domain/covers";
   import { recordingMbid, tidalLink } from "../../domain/library";
   import { useApp } from "../../state/app.svelte";
-  import { formatDuration, formatNumber, formatSize, kbps } from "../../domain/format";
+  import { formatDate, formatDuration, formatNumber, formatSize, formatTimestamp, kbps } from "../../domain/format";
   import { LINK_STATES, tagName, TAG_NAMES } from "../../domain/vocabulary";
   import OriginalStatus from "../common/OriginalStatus.svelte";
   import DetailHeading from "./DetailHeading.svelte";
@@ -36,6 +36,12 @@
     Datei: t.present ? "Lokal vorhanden" : "Fehlt lokal",
     ...(t.source ? { Quelle: t.source } : {}),
     ...(t.purchased_on ? { Kaufdatum: t.purchased_on } : {}),
+  });
+  const listening = $derived({
+    Wiedergaben: t.play_count,
+    ...(t.last_played_at ? { "Zuletzt gehört": formatTimestamp(Date.parse(t.last_played_at) / 1000) } : {}),
+    ...(t.favorite ? { Favorit: t.favorited_at ? "Seit " + formatDate(t.favorited_at) : "Ja" } : {}),
+    ...(t.rating ? { Bewertung: t.rating + " von 5" } : {}),
   });
   const metadata = $derived({
     ...Object.fromEntries(Object.entries(TAG_NAMES).map(([k, name]) => [name, t[k as keyof typeof TAG_NAMES]])),
@@ -83,6 +89,10 @@
   <div class="col-span-3"><OriginalStatus track={t} /></div>
 </div>
 <Fields data={availability} />
+{#if t.play_count || t.favorite || t.rating}
+  <DetailHeading>Hörverhalten</DetailHeading>
+  <Fields data={listening} />
+{/if}
 {#if t.playlists.length}
   <Playlists playlists={t.playlists} />
 {/if}

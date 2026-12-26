@@ -457,6 +457,36 @@ class SyncIssue(Base):
     since: Mapped[str]
 
 
+class Play(Base):
+    """One time a track was played. Kept even if the server forgets it."""
+
+    __tablename__ = "plays"
+
+    track_id: Mapped[int] = mapped_column(
+        ForeignKey("tracks.id", ondelete="CASCADE"), primary_key=True
+    )
+    played_at: Mapped[str] = mapped_column(primary_key=True)
+
+
+class TrackFeedback(Base):
+    """Favorite and rating from the server, only for tracks that have one."""
+
+    __tablename__ = "track_feedback"
+    __table_args__ = (
+        one_of("favorite", 0, 1),
+        CheckConstraint("rating BETWEEN 1 AND 5"),
+    )
+
+    track_id: Mapped[int] = mapped_column(
+        ForeignKey("tracks.id", ondelete="CASCADE"), primary_key=True
+    )
+    # The server's song it was given to.
+    song_id: Mapped[str]
+    favorite: Mapped[int]
+    favorited_at: Mapped[str | None]
+    rating: Mapped[int | None]
+
+
 # Views are created by the migrations. Their own metadata keeps them out of table comparisons.
 views = MetaData()
 

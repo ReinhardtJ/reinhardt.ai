@@ -15,6 +15,7 @@ from .models import (
     ExternalTrack,
     File,
     FilePath,
+    Play,
     Playlist,
     PlaylistEntry,
     Procurement,
@@ -22,6 +23,7 @@ from .models import (
     SyncIssue,
     Tag,
     Track,
+    TrackFeedback,
 )
 from .text import core_title, folded
 
@@ -50,6 +52,17 @@ def library(db):
     )
     for item in db.execute(entries).mappings():
         memberships[item["track_id"]].append(dict(item))
+    plays = {
+        r.track_id: r
+        for r in db.execute(
+            select(
+                Play.track_id,
+                func.count().label("play_count"),
+                func.max(Play.played_at).label("last_played_at"),
+            ).group_by(Play.track_id)
+        )
+    }
+    feedback = {r.track_id: r for r in db.execute(select(TrackFeedback.__table__))}
     view = models.library
     tracks = select(view).order_by(
         view.c.artist.collate("NOCASE"), view.c.title.collate("NOCASE"), view.c.id
@@ -57,6 +70,12 @@ def library(db):
     for row in db.execute(tracks).mappings():
         track = dict(row)
         track["playlists"] = memberships[row["id"]]
+        played, liked = plays.get(row["id"]), feedback.get(row["id"])
+        track["play_count"] = played.play_count if played else 0
+        track["last_played_at"] = played.last_played_at if played else None
+        track["favorite"] = bool(liked and liked.favorite)
+        track["favorited_at"] = liked.favorited_at if liked else None
+        track["rating"] = liked.rating if liked else None
         if not track["sha256"] and track["playlists"]:
             track["duration_seconds"] = track["playlists"][0]["duration_seconds"]
         for flag in ("present", "lossless", "has_cover", "is_video"):
@@ -270,6 +289,14 @@ def merge(db, keep, drop):
     move_research(db, keep, drop)
     for table in (File, ExternalTrack, SyncIssue):
         db.execute(update(table).where(table.track_id == drop).values(track_id=keep))
+    # Both may hold the same play, and only one can hold the feedback. The leftovers go with DROP.
+    for table in (Play, TrackFeedback):
+        db.execute(
+            update(table)
+            .where(table.track_id == drop)
+            .values(track_id=keep)
+            .prefix_with("OR IGNORE")
+        )
     # A shopping-list entry follows the merged track; if both were listed, the better place stays.
     places = db.scalars(
         select(Procurement.position)

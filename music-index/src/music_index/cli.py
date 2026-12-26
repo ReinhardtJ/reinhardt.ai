@@ -228,7 +228,7 @@ def sync(
         False, "--accept-removals", help="Confirm that many files or playlists were deleted."
     ),
 ):
-    """Follow the music folder and your Navidrome playlists. Preview by default."""
+    """Follow the music folder and your Navidrome playlists and plays. Preview by default."""
     from .sync.service import SYNC_ERRORS
 
     if every and accept_removals:
@@ -253,11 +253,11 @@ def sync(
 
 
 def _sync_once(apply, accept_removals):
-    from .sync.navidrome import read_playlists
+    from .sync.navidrome import read_server as read_navidrome
     from .sync.service import sync as run_sync
 
     def read_server():
-        return read_playlists(
+        return read_navidrome(
             Path(required_setting("NAVIDROME_DATABASE")),
             os.getenv("NAVIDROME_USER") or "admin",
             required_setting("NAVIDROME_URL").rstrip("/"),

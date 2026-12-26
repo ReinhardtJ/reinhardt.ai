@@ -12,8 +12,9 @@ from typer.testing import CliRunner
 from music_index import catalog, cli, scanner, web
 from music_index.cli import app
 from music_index.sync import rules, service, state
-from music_index.sync.navidrome import read_playlists
+from music_index.sync.navidrome import read_server
 from music_index.sync.rules import (
+    Feedback,
     IndexedPlaylist,
     ServerPlaylist,
     ServerState,
@@ -99,6 +100,31 @@ def test_losses_stay_open_until_resolved():
     assert rules.open_issues([lost], result, {}) == []
 
 
+def listen(plays=(), feedback=(), available="ab"):
+    songs = {n: Song(n, f"{n}.mp3", n, None, 1, "u") for n in "ab"}
+    return ServerState((), frozenset(available), songs, tuple(plays), tuple(feedback))
+
+
+def test_plays_accumulate_once_per_track():
+    state = listen([("a", FIRST), ("b", FIRST), ("b", SECOND), ("gone", FIRST)])
+    assert rules.new_plays(state, {(1, FIRST)}, lambda _: 1) == {(1, SECOND)}
+    assert rules.new_plays(state, set(), lambda song: None) == set()
+
+
+def test_feedback_follows_the_server_until_it_loses_the_song():
+    liked, rated = Feedback("a", True, FIRST, None), Feedback("b", False, None, 4)
+    find_track = {"a": 1, "b": 2}.get
+    decide_on = lambda state, known: rules.current_feedback(
+        state, known, lambda s: find_track(s.id)
+    )
+    known = decide_on(listen(feedback=[liked, rated]), {})
+    assert known == {1: liked, 2: rated}
+    # "a" is gone from the server, while the rating of "b" was removed by hand.
+    assert decide_on(listen(available="b"), known) == {1: liked}
+    both = rules.current_feedback(listen(feedback=[liked, rated]), {}, lambda _: 1)
+    assert both == {1: Feedback("a", True, FIRST, 4)}
+
+
 def test_deleted_playlist_is_removed():
     before = IndexedPlaylist("gone", "Gone", "u", ())
     result = rules.plan(server("a"), {"gone": before}, lambda _: 1, NOW)
@@ -117,6 +143,8 @@ def navidrome(tmp_path):
             CREATE TABLE playlist(id, name, comment, owner_id, created_at, rules);
             CREATE TABLE playlist_tracks(id INTEGER, playlist_id, media_file_id);
             CREATE TABLE media_file(id, path, title, artist, album_id, duration, missing);
+            CREATE TABLE scrobbles(media_file_id, user_id, submission_time INTEGER);
+            CREATE TABLE annotation(user_id, item_id, item_type, starred, starred_at, rating);
             INSERT INTO user VALUES ('u1','admin'),('u2','other');
             INSERT INTO playlist VALUES
               ('p1','Mine','','u1','2026-12-26 11:59:00.123456789+00:00',NULL),
@@ -138,7 +166,7 @@ def execute(path, statement):
 
 
 def test_navidrome_reads_only_own_regular_playlists(navidrome):
-    state = read_playlists(navidrome, "admin", "https://n")
+    state = read_server(navidrome, "admin", "https://n")
     (playlist,) = state.playlists
     assert (playlist.name, playlist.url) == ("Mine", "https://n/app/#/playlist/p1/show")
     assert playlist.created_at.tzinfo and state.available == {"a", "b"}
@@ -150,12 +178,26 @@ def test_navidrome_reads_only_own_regular_playlists(navidrome):
 
 def test_unexpected_navidrome_is_unavailable(navidrome, tmp_path):
     with pytest.raises(SourceUnavailable):
-        read_playlists(tmp_path / "none.db", "admin", "u")
+        read_server(tmp_path / "none.db", "admin", "u")
     with pytest.raises(SourceUnavailable):
-        read_playlists(navidrome, "nobody", "u")
+        read_server(navidrome, "nobody", "u")
     execute(navidrome, "ALTER TABLE media_file DROP COLUMN missing")
     with pytest.raises(SourceUnavailable):
-        read_playlists(navidrome, "admin", "u")
+        read_server(navidrome, "admin", "u")
+
+
+def test_navidrome_reads_plays_and_feedback_of_the_user(navidrome):
+    execute(navidrome, "INSERT INTO scrobbles VALUES ('a','u1',1798286400),('b','u2',1798286400)")
+    execute(
+        navidrome,
+        """INSERT INTO annotation VALUES
+        ('u1','a','media_file',1,'2026-12-26 13:00:00.5+01:00',0),
+        ('u1','b','media_file',0,NULL,4),('u1','m','media_file',0,NULL,0),
+        ('u1','al','album',1,NULL,5),('u2','m','media_file',1,NULL,5)""",
+    )
+    result = read_server(navidrome, "admin", "u")
+    assert result.plays == (("a", FIRST),)
+    assert result.feedback == (Feedback("a", True, FIRST, None), Feedback("b", False, None, 4))
 
 
 # One sync
@@ -173,7 +215,7 @@ def setup(tmp_path, navidrome, monkeypatch):
 
     def sync(now=NOW, **options):
         return service.sync(
-            path, root, lambda: read_playlists(navidrome, "admin", "u"), now, **options
+            path, root, lambda: read_server(navidrome, "admin", "u"), now, **options
         )
 
     return db, root, navidrome, sync
@@ -210,6 +252,21 @@ def test_sync_follows_files_and_playlists(setup):
     assert sql(db, "SELECT name FROM playlists") == [("S",)]
     assert not entries(db) and not sql(db, "SELECT * FROM external_tracks")
     assert len(run(db, catalog.library)) == 2
+
+
+def test_listening_data_reaches_the_library(setup):
+    db, _, navidrome, sync = setup
+    execute(navidrome, "INSERT INTO scrobbles VALUES ('a','u1',1798286400),('b','u1',1798286400)")
+    execute(navidrome, "INSERT INTO scrobbles VALUES ('b','u1',1798290000)")
+    execute(navidrome, "INSERT INTO annotation VALUES ('u1','a','media_file',1,NULL,3)")
+    assert sync()["listening"] == {"new_plays": 3, "favorites": 1, "ratings": 1}
+    assert sync(LATER)["listening"]["new_plays"] == 0
+    # Both were played at the same time, so that counts once.
+    run(db, catalog.merge, 2, 1)
+    (track,) = run(db, catalog.library)
+    assert (track["play_count"], track["last_played_at"]) == (2, SECOND)
+    assert (track["favorite"], track["favorited_at"], track["rating"]) == (True, None, 3)
+    assert sync(LATER)["listening"] == {"new_plays": 0, "favorites": 1, "ratings": 1}
 
 
 def test_unreadable_server_only_skips_playlists(setup):

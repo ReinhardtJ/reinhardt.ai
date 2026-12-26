@@ -40,6 +40,7 @@ export function filterControls(catalog: Catalog, params: Params) {
     catalog.tracks.flatMap((t) => t.playlists.map((p) => [p.id, p.platform + " · " + p.name])),
   );
   const buckets = Object.fromEntries(catalog.quality.map((b) => [b.key, b.label]));
+  const rated = catalog.tracks.some((t) => t.rating);
   type Definition = [key: string, title: string, values: Record<string, string>];
   const optional = (present: boolean, definition: Definition) => (present ? [definition] : []);
   const definitions: Definition[] = [
@@ -56,6 +57,12 @@ export function filterControls(catalog: Catalog, params: Params) {
       Object.fromEntries(GAPS.map((g) => [g.key, g.name + (g.key === "core" ? " fehlen" : " fehlt")])),
     ],
     ["original", "Originalstatus", ORIGIN_LABELS],
+    ["listening", "Hörverhalten", {
+      played: "Gehört",
+      unplayed: "Nicht gehört",
+      ...(catalog.tracks.some((t) => t.favorite) ? { favorite: "Favoriten" } : {}),
+      ...(rated ? { rated: "Bewertet" } : {}),
+    }],
     ["file", "Alle Dateien", { local: "Lokal", missing: "Fehlt lokal", videos: "Videos", ...formats }],
     ["quality", "Audioqualität", buckets],
   ];
@@ -73,6 +80,9 @@ export function filterControls(catalog: Catalog, params: Params) {
     duration: "Dauer absteigend",
     bitrate: "Bitrate absteigend",
     size: "Größe absteigend",
+    plays: "Am meisten gehört",
+    played: "Zuletzt gehört",
+    ...(rated ? { rating: "Bewertung absteigend" } : {}),
   });
   return { controls, filters, active: controls.some((c) => c.value) };
 }
@@ -91,6 +101,16 @@ function searchText(t: Track, catalog: Catalog) {
     r?.artist_credit,
     ...(catalog.isrcs.get(t.id) ?? []),
   ].join(" ");
+}
+
+function listeningMatches(t: Track, filter: string | undefined) {
+  switch (filter) {
+    case "played": return t.play_count > 0;
+    case "unplayed": return !t.play_count;
+    case "favorite": return t.favorite;
+    case "rated": return !!t.rating;
+    default: return true;
+  }
 }
 
 function fileMatches(t: Track, file: string | undefined) {
@@ -122,7 +142,8 @@ function identifiersMatch(t: Track, catalog: Catalog, filter: string | undefined
   return present !== negated;
 }
 
-const SORT_COLUMNS = { duration: "duration_seconds", bitrate: "bitrate_bps", size: "size_bytes" } as const;
+const SORT_COLUMNS = { duration: "duration_seconds", bitrate: "bitrate_bps", size: "size_bytes",
+  plays: "play_count", rating: "rating" } as const;
 
 /** Library rows, with filters already validated by `filterControls`. */
 export function listTracks(catalog: Catalog, filters: Params): ListedTrack[] {
@@ -146,12 +167,14 @@ export function listTracks(catalog: Catalog, filters: Params): ListedTrack[] {
     if (filters.original && (!t.present || t.original !== filters.original)) return false;
     if (filters.quality && (!t.present || qualityKey(t) !== filters.quality)) return false;
     if (!fileMatches(t, filters.file)) return false;
+    if (!listeningMatches(t, filters.listening)) return false;
     if (!identifiersMatch(t, catalog, filters.ids)) return false;
     return !q || fold(searchText(t, catalog)).includes(q);
   });
   const column = SORT_COLUMNS[filters.sort as keyof typeof SORT_COLUMNS];
   return rows.sort((a, b) => {
     if (filters.playlist && !filters.sort) return a.playlistPosition! - b.playlistPosition!;
+    if (filters.sort === "played") return compareText(b.last_played_at ?? "", a.last_played_at ?? "");
     if (column) return (b[column] || 0) - (a[column] || 0);
     const order =
       filters.sort === "title"
