@@ -1,0 +1,1 @@
+- Do not check, wait for or trigger Coolify deployments. After pushing a change that needs one, tell the user which resource to redeploy.
